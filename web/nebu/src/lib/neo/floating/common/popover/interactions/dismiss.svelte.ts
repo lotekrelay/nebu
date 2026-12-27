@@ -26,7 +26,7 @@ import { inLayerAbove, openLayer, ownsDismiss } from '../../layers.js';
  */
 export function dismiss(options: DismissOptions = {}): Interaction {
   return (ctx) => {
-    const enabled = $derived(options.enabled ?? true);
+    const enabled = () => options.enabled ?? true;
 
     function isInside(target: EventTarget | null): boolean {
       if (!(target instanceof Node)) return false;
@@ -45,12 +45,12 @@ export function dismiss(options: DismissOptions = {}): Interaction {
     };
 
     function onKeyDown(event: KeyboardEvent): void {
-      if (!enabled || event.key !== 'Escape' || !ownsDismiss(layer, event)) return;
+      if (!enabled() || event.key !== 'Escape' || !ownsDismiss(layer, event)) return;
       ctx.onOpenChange(false, event, 'escape-key');
     }
 
     function onPointerDown(event: PointerEvent): void {
-      if (!enabled || isInside(event.target) || inLayerAbove(layer, event.target, event)) return;
+      if (!enabled() || isInside(event.target) || inLayerAbove(layer, event.target, event)) return;
       ctx.onOpenChange(false, event, 'outside-press');
     }
 

@@ -8,6 +8,7 @@
 	import { bytes, enumLabel, tokensPerSecond } from '#lib/format.js';
 	import { live, modelKey } from '#lib/live/events.svelte.js';
 	import { AffinitySchema, CpuPolicy, MemoryPolicy, type Affinity } from '#lib/proto/nebu/v1/affinity_pb.js';
+	import { CustomModelMode } from '#lib/proto/nebu/v1/custom_pb.js';
 	import { PlanProfile, Shape, ShapeSchema, type MemoryPlan, type ParamState, type Part } from '#lib/proto/nebu/v1/estimate_pb.js';
 	import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
 	import { PolicySchema, ProfileSchema, type Policy, type Profile } from '#lib/proto/nebu/v1/gateway_pb.js';
@@ -203,10 +204,15 @@
 		)
 	);
 
+	function customAcceptsModel(id: string): boolean {
+		const spec = live.customRuntimes.get(id)?.spec;
+		return spec?.launch?.model !== CustomModelMode.NONE;
+	}
+
 	function offered(r: RuntimeStatus): boolean {
 		const rt = r.runtime;
 		if (!rt) return false;
-		if (rt.custom) return true;
+		if (rt.custom) return !activeModel || customAcceptsModel(rt.id);
 		if (!activeModel) return false;
 		if (activeModel.formatId && !rt.formats.includes(activeModel.formatId)) return false;
 		return kinds.length === 0 || (activeModel.runtimes & rt.bit) !== 0 || rt.kinds.some((k) => kinds.includes(k));
@@ -215,7 +221,7 @@
 	function serves(r: RuntimeStatus): boolean {
 		const rt = r.runtime;
 		if (!rt) return false;
-		if (rt.custom) return true;
+		if (rt.custom) return !activeModel || customAcceptsModel(rt.id);
 		if (!activeModel) return false;
 		if (activeModel.formatId && !rt.formats.includes(activeModel.formatId)) return false;
 		if (activeModel.runtimes !== 0) return (activeModel.runtimes & rt.bit) !== 0;
@@ -225,7 +231,12 @@
 	const compatible = $derived(
 		(runtimes ?? [])
 			.filter((r) => r.runtime && r.compatible && offered(r) && (!r.runtime.remote || serves(r)))
-			.sort((a, b) => Number(!b.runtime?.custom && serves(b)) - Number(!a.runtime?.custom && serves(a)) || Number(serves(b)) - Number(serves(a)))
+			.sort(
+				(a, b) =>
+					Number(!b.runtime?.custom && serves(b)) - Number(!a.runtime?.custom && serves(a)) ||
+					Number(b.runtime?.custom && b.runtime.id !== 'custom') - Number(a.runtime?.custom && a.runtime.id !== 'custom') ||
+					Number(serves(b)) - Number(serves(a))
+			)
 	);
 	const installs = $derived(compatible.flatMap((r) => [...live.installs.values()].filter((i) => i.runtimeId === r.runtime?.id)));
 	const usable = $derived(compatible.filter((r) => r.runtime?.custom || installs.some((i) => i.runtimeId === r.runtime?.id)));
@@ -905,7 +916,7 @@
 				<Text bind:value={description} label="Description" info={fieldTip('description', 'Short label shown in the slot list')} max={140} />
 			</FieldRow>
 			<RuntimeFields {runtimes} bind:runtimeId bind:installId optional />
-			{#if activeModel && activeRuntime}
+			{#if activeModel && activeRuntime && !isCustom}
 				{#if isRemote}{@render served()}{:else}{@render memory()}{/if}
 			{/if}
 		</div>

@@ -672,17 +672,42 @@ func (s *StoreService) ListModels(ctx context.Context, req *connect.Request[v1.L
 		return nil, wrap(err)
 	}
 	if kinds := req.Msg.GetKinds(); len(kinds) > 0 {
-		models = keep(models, func(m *v1.StoredModel) bool { return slices.Contains(kinds, m.GetDescriptor_().GetKind()) })
+		models = keep(models, func(m *v1.StoredModel) bool {
+			d := m.GetDescriptor_()
+			if d == nil {
+				return slices.Contains(kinds, v1.ModelKind_MODEL_KIND_UNSPECIFIED)
+			}
+			if mk := d.GetKinds(); len(mk) > 0 {
+				for _, k := range mk {
+					if slices.Contains(kinds, k) {
+						return true
+					}
+				}
+				return false
+			}
+			return slices.Contains(kinds, d.GetKind())
+		})
 	}
 	if ids := req.Msg.GetRuntimeIds(); len(ids) > 0 {
 		var mask uint32
+		var includeCustom bool
 		for _, id := range ids {
-			if _, err := s.runtimes.Get(id); err != nil {
+			rt, err := s.runtimes.Get(id)
+			if err != nil {
 				return nil, wrap(err)
 			}
-			mask |= s.runtimes.Bit(id)
+			if runtimes.IsOpaque(rt) {
+				includeCustom = true
+			} else {
+				mask |= s.runtimes.Bit(id)
+			}
 		}
-		models = keep(models, func(m *v1.StoredModel) bool { return m.GetRuntimes()&mask != 0 })
+		models = keep(models, func(m *v1.StoredModel) bool {
+			if m.GetRuntimes()&mask != 0 {
+				return true
+			}
+			return includeCustom && m.GetDescriptor_().GetKind() != v1.ModelKind_MODEL_KIND_COMPONENT
+		})
 	}
 	if formats := req.Msg.GetFormatIds(); len(formats) > 0 {
 		models = keep(models, func(m *v1.StoredModel) bool { return slices.Contains(formats, m.GetFormatId()) })

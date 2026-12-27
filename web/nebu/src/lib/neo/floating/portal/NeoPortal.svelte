@@ -6,7 +6,9 @@
   import { getNeoPortalContext } from '#lib/neo/floating/portal/neo-portal-context.svelte.js';
   import NeoPortalTarget from '#lib/neo/floating/portal/NeoPortalTarget.svelte';
 
-  const { enabled = false, children, outro = true, target = document.body, anchor, ...rest }: NeoPortalProps = $props();
+  // Default outro to false when the portal host itself tears down; otherwise the separately mounted
+  // NeoPortalTarget stays alive past its parent component's destruction and reads destroyed $deriveds.
+  const { enabled = false, children, outro = false, target = document.body, anchor, ...rest }: NeoPortalProps = $props();
 
   const portalContext = getNeoPortalContext();
 

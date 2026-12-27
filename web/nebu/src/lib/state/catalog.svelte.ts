@@ -2,6 +2,7 @@ import { equals, fromJson, toJson, type JsonValue } from '@bufbuild/protobuf';
 import { reason, rpc } from '#lib/api/transport.js';
 import { live } from '#lib/live/events.svelte.js';
 import { EventAction, EventKind, type Event } from '#lib/proto/nebu/v1/event_pb.js';
+import type { RuntimeStatus } from '#lib/proto/nebu/v1/runtime_pb.js';
 import { ListSourcesResponseSchema, SourceSchema, type SourceStatus } from '#lib/proto/nebu/v1/source_pb.js';
 
 const key = 'nebu.discover.catalog';
@@ -31,6 +32,8 @@ class Catalog {
 	error = $state('');
 	// Runtime names by the bit each holds in a hit's mask
 	runtimeNames = $state.raw(new Map<number, string>());
+	// Full runtime statuses loaded once per session
+	runtimes = $state.raw<RuntimeStatus[]>([]);
 	#at = 0;
 	#asking: Promise<void> | undefined;
 	#runtimes: Promise<void> | undefined;
@@ -68,6 +71,7 @@ class Catalog {
 	loadRuntimes(): Promise<void> {
 		return (this.#runtimes ??= rpc.runtimes.listRuntimes({}).then(
 			(res) => {
+				this.runtimes = res.runtimes;
 				this.runtimeNames = new Map(res.runtimes.map((r) => [r.runtime?.bit ?? 0, r.runtime?.name || r.runtime?.id || '']));
 			},
 			(err) => {

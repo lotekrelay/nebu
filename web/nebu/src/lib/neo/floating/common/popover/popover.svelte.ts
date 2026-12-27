@@ -137,6 +137,8 @@ export class Popover {
   /** Interactions (read-once at construction, see plan §"interactions list is read-once"). */
   readonly #interactions: InteractionDescriptor[] = [];
 
+  #destroyed = false;
+
   constructor(options: PopoverOptions = {}) {
     this.#options = options;
 
@@ -196,6 +198,14 @@ export class Popover {
         for (const c of cleanups) c?.();
         cleanups.length = 0;
       };
+    });
+
+    // Mark torn down and flush interaction timers unconditionally on unmount (even when `open` never became true).
+    $effect(() => () => {
+      this.#destroyed = true;
+      for (const interaction of this.#interactions) {
+        interaction.onOpenChange?.(false);
+      }
     });
 
     // Paint-critical position write — must land on the same frame the floating
@@ -266,6 +276,7 @@ export class Popover {
       // the bottom of this attachment disposes the root.
       ariaRoot = $effect.root(() => {
         $effect(() => {
+          if (this.#destroyed) return;
           for (const desc of this.#interactions) {
             const ariaFn = desc.reference?.aria;
             if (!ariaFn) continue;
@@ -340,6 +351,7 @@ export class Popover {
       // the bottom of this attachment disposes the root.
       ariaRoot = $effect.root(() => {
         $effect(() => {
+          if (this.#destroyed) return;
           for (const desc of this.#interactions) {
             const ariaFn = desc.floating?.aria;
             if (!ariaFn) continue;
@@ -369,6 +381,7 @@ export class Popover {
    * should follow with `await tick()`.
    */
   readonly update = async (): Promise<void> => {
+    if (this.#destroyed) return;
     const reference = this.#refs.reference;
     const floating = this.#refs.floating;
     if (!reference || !floating || !this.open) return;
@@ -378,6 +391,7 @@ export class Popover {
       placement: this.#inputPlacement,
       middleware: this.#middleware,
     });
+    if (this.#destroyed || this.#refs.floating !== floating) return;
 
     const rx = roundByDevicePixelRatio(floating, x);
     const ry = roundByDevicePixelRatio(floating, y);

@@ -1,8 +1,11 @@
 import type { Component } from 'svelte';
 import { reason, rpc } from '#lib/api/transport.js';
-import { bytes, num } from '#lib/format.js';
+import { bytes, num, plural } from '#lib/format.js';
+import { CustomModelMode, type CustomRuntime } from '#lib/proto/nebu/v1/custom_pb.js';
 import { FitVerdict } from '#lib/proto/nebu/v1/estimate_pb.js';
-import { ArtifactRole } from '#lib/proto/nebu/v1/model_pb.js';
+import type { Instance } from '#lib/proto/nebu/v1/instance_pb.js';
+import { ArtifactRole, ModelKind } from '#lib/proto/nebu/v1/model_pb.js';
+import type { Slot } from '#lib/proto/nebu/v1/slot_pb.js';
 import type { Lamp } from '#lib/ui/status.js';
 import type { StoredModel } from '#lib/proto/nebu/v1/store_pb.js';
 import { toast } from '#lib/shell/notify.svelte.js';
@@ -28,6 +31,106 @@ export function launchHref(m: ModelRef, runtimeId?: string, context?: number): s
 	if (runtimeId) q.set('runtime', runtimeId);
 	if (context) q.set('context', String(context));
 	return `/serve/launch?${q}`;
+}
+
+export type ModelCategory = 'all' | 'language' | 'diffusion' | 'speech' | 'transcription' | 'custom' | 'components';
+
+export const modelCategoryOrder: { id: ModelCategory; label: string; kinds: ModelKind[] }[] = [
+	{ id: 'all', label: 'All', kinds: [] },
+	{ id: 'language', label: 'Language', kinds: [ModelKind.LANGUAGE] },
+	{ id: 'diffusion', label: 'Diffusion', kinds: [ModelKind.DIFFUSION] },
+	{ id: 'speech', label: 'Speech', kinds: [ModelKind.SPEECH] },
+	{ id: 'transcription', label: 'Transcription', kinds: [ModelKind.TRANSCRIPTION] },
+	{ id: 'custom', label: 'Custom', kinds: [ModelKind.UNSPECIFIED] },
+	{ id: 'components', label: 'Components', kinds: [ModelKind.COMPONENT] }
+];
+
+export function isModelCategory(v: string | null): v is ModelCategory {
+	return modelCategoryOrder.some((c) => c.id === v);
+}
+
+export function categoryKinds(cat: ModelCategory): ModelKind[] {
+	return modelCategoryOrder.find((c) => c.id === cat)?.kinds ?? [];
+}
+
+export function modelKinds(m: StoredModel): ModelKind[] {
+	const d = m.descriptor;
+	if (!d) return [ModelKind.UNSPECIFIED];
+	return d.kinds.length > 0 ? d.kinds : [d.kind];
+}
+
+export function isComponent(m: StoredModel): boolean {
+	return m.descriptor?.kind === ModelKind.COMPONENT;
+}
+
+export function matchesCategory(m: StoredModel, cat: ModelCategory): boolean {
+	if (cat === 'all') return true;
+	const want = categoryKinds(cat);
+	return modelKinds(m).some((k) => want.includes(k));
+}
+
+// Built-in compatible models and non-component custom/raw models can both be launched.
+export function canLaunchModel(m: StoredModel): boolean {
+	return m.runtimes !== 0 || !isComponent(m);
+}
+
+// Picks a matching custom runtime for a model with no built-in runtime: first any slot/instance already using it,
+// otherwise the sole model-accepting declarative custom runtime when only one exists.
+export function preferredCustomRuntime(
+	m: StoredModel,
+	customRuntimes: Map<string, CustomRuntime>,
+	slots: Iterable<Slot>,
+	instances: Iterable<Instance>
+): string | undefined {
+	if (m.runtimes !== 0 || isComponent(m)) return undefined;
+	const isCustomId = (id: string) => id !== '' && (id === 'custom' || customRuntimes.has(id));
+	for (const inst of instances) {
+		if (sameModel(inst, m) && isCustomId(inst.runtimeId)) return inst.runtimeId;
+	}
+	for (const slot of slots) {
+		if (slot.request && sameModel(slot.request, m) && isCustomId(slot.runtimeId || slot.request.runtimeId)) {
+			return slot.runtimeId || slot.request.runtimeId;
+		}
+	}
+	const modelCapable = [...customRuntimes.values()].filter((cr) => cr.valid && cr.spec?.launch?.model !== CustomModelMode.NONE);
+	return modelCapable.length === 1 ? modelCapable[0]!.id : undefined;
+}
+
+export function modelLaunchHref(
+	m: StoredModel,
+	customRuntimes: Map<string, CustomRuntime>,
+	slots: Iterable<Slot>,
+	instances: Iterable<Instance>
+): string {
+	return launchHref(m, preferredCustomRuntime(m, customRuntimes, slots, instances));
+}
+
+export function kindLabel(m: StoredModel): string {
+	const primary = modelKinds(m)[0] ?? ModelKind.UNSPECIFIED;
+	switch (primary) {
+		case ModelKind.LANGUAGE:
+			return 'Language';
+		case ModelKind.DIFFUSION:
+			return 'Diffusion';
+		case ModelKind.SPEECH:
+			return 'Speech';
+		case ModelKind.TRANSCRIPTION:
+			return 'Transcription';
+		case ModelKind.COMPONENT:
+			return 'Component';
+		default:
+			return m.formatId === 'raw' ? 'Raw' : 'Custom';
+	}
+}
+
+export function modelSummary(m: StoredModel): string {
+	const d = m.descriptor;
+	if (d) {
+		const prec = d.precision?.label || (d.bitsPerWeight > 0 ? `${d.bitsPerWeight.toFixed(1)} bpw` : '');
+		return [d.architecture, paramCount(d.parameterCount), prec].filter(Boolean).join(' · ');
+	}
+	if (m.formatId === 'raw' && m.artifacts.length > 0) return plural(m.artifacts.length, 'file');
+	return '';
 }
 
 

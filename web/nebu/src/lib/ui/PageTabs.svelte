@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { num } from '#lib/format.js';
 	import { NeoTab, NeoTabs } from '#lib/neo/nav/index.js';
 
-	export type Tab = { id: string; label: string; href?: string };
+	export type Tab = { id: string; label: string; href?: string; count?: number };
 
 	// A strip of tabs on every width, one too long for its place scrolling sideways
 	let {
@@ -22,7 +23,10 @@
 <NeoTabs {active} onchange={(id) => change(id as string)} line slide elevation={0} borderless tag="nav" aria-label="Tabs" class="nebu-tabs">
 	{#each tabs as t (t.id)}
 		<NeoTab tabId={t.id}>
-			<span class="tab">{t.label}</span>
+			<span class="tab">
+				{t.label}
+				{#if t.count !== undefined}<span class="count">{num(t.count)}</span>{/if}
+			</span>
 		</NeoTab>
 	{/each}
 </NeoTabs>
@@ -30,7 +34,13 @@
 <style>
 	.tab {
 		display: inline-flex;
+		gap: 6px;
 		align-items: baseline;
 		white-space: nowrap;
+	}
+	.count {
+		font-size: var(--nebu-text-caption);
+		font-variant-numeric: tabular-nums;
+		color: var(--nebu-text-muted);
 	}
 </style>

@@ -26,7 +26,7 @@
 	import Stack from '#lib/ui/layout/Stack.svelte';
 	import { repoPath } from '#lib/pages/discover/discover.js';
 	import type { Contexts } from '#lib/pages/models/context.svelte.js';
-	import { launchHref, paramCount, removeModel, sameModel, verifyModel } from '#lib/pages/models/models.js';
+	import { canLaunchModel, kindLabel, modelLaunchHref, paramCount, removeModel, sameModel, verifyModel } from '#lib/pages/models/models.js';
 	import { modelPhrase, terminal } from '#lib/pages/serve/serve.js';
 
 	// One stored model, what its weights are made of and every file it holds
@@ -73,9 +73,13 @@
 	});
 
 	const ref = $derived({ sourceId: m.sourceId, repo: m.repo, revision: m.revision, group: m.group });
-	$effect(() => contexts.want(ref));
-	const planned = $derived(contexts.get(ref));
+	$effect(() => {
+		if (m.runtimes !== 0) contexts.want(ref);
+	});
+	const planned = $derived(m.runtimes !== 0 ? contexts.get(ref) : undefined);
 	const warnings = $derived(planned?.error ? [planned.error] : (planned?.warnings ?? []));
+	const launchable = $derived(canLaunchModel(m));
+	const launchTo = $derived(launchable ? modelLaunchHref(m, live.customRuntimes, live.slots.values(), live.instances.values()) : '');
 
 	let resolvedParts = $state<Part[]>([]);
 	let pullingPart = $state('');
@@ -133,7 +137,7 @@
 
 <PanelHeader title={m.repo} kind="repo" subtitle={m.group || undefined} href={repoPath(m.sourceId, m.repo)} {onclose}>
 	{#snippet tools()}
-		{#if m.runtimes}<NeoButton class="primary" elevation={2} href={launchHref(m)}>Launch</NeoButton>{/if}
+		{#if launchable}<NeoButton class="primary" elevation={2} href={launchTo}>Launch</NeoButton>{/if}
 	{/snippet}
 </PanelHeader>
 <PageTabs {tabs} active={tab} onchange={(id) => (tab = id)} />
@@ -144,6 +148,8 @@
 		<Stack gap={24}>
 			<KeyRows
 				rows={[
+					{ label: 'kind', value: kindLabel(m) },
+					{ label: 'format', value: m.formatId, mono: true },
 					{ label: 'architecture', value: d?.architecture ?? '' },
 					{ label: 'parameters', value: paramCount(d?.parameterCount) },
 					{ label: 'bits per weight', value: d?.bitsPerWeight ? d.bitsPerWeight.toFixed(2) : '' },

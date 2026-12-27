@@ -29,8 +29,8 @@ import type { FocusOptions, Interaction, ListenerMap } from '../popover.types.js
  */
 export function focus(options: FocusOptions = {}): Interaction {
   return (ctx) => {
-    const enabled = $derived(options.enabled ?? true);
-    const focusWithin = $derived(options.focusWithin ?? false);
+    const enabled = () => options.enabled ?? true;
+    const focusWithin = () => options.focusWithin ?? false;
 
     let blurTimeout: ReturnType<typeof setTimeout> | -1 = -1;
     function clearBlurTimer(): void {
@@ -59,9 +59,10 @@ export function focus(options: FocusOptions = {}): Interaction {
 
     function makeFocusHandler(eventType: 'focus' | 'focusin') {
       return (event: FocusEvent): void => {
-        if (!enabled) return;
-        if (focusWithin && eventType !== 'focusin') return;
-        if (!focusWithin && eventType !== 'focus') return;
+        if (!enabled()) return;
+        const within = focusWithin();
+        if (within && eventType !== 'focusin') return;
+        if (!within && eventType !== 'focus') return;
         if (pointerActive) return;
         clearBlurTimer();
         ctx.onOpenChange(true, event, 'focus');
@@ -70,9 +71,10 @@ export function focus(options: FocusOptions = {}): Interaction {
 
     function makeBlurHandler(eventType: 'blur' | 'focusout') {
       return (event: FocusEvent): void => {
-        if (!enabled) return;
-        if (focusWithin && eventType !== 'focusout') return;
-        if (!focusWithin && eventType !== 'blur') return;
+        if (!enabled()) return;
+        const within = focusWithin();
+        if (within && eventType !== 'focusout') return;
+        if (!within && eventType !== 'blur') return;
         const relatedTarget = event.relatedTarget;
         clearBlurTimer();
         blurTimeout = setTimeout(() => {
@@ -99,7 +101,11 @@ export function focus(options: FocusOptions = {}): Interaction {
     return {
       reference: { listeners },
       onOpenChange(open: boolean) {
-        if (!open) clearBlurTimer();
+        if (!open) {
+          clearBlurTimer();
+          clearPointerTimer();
+          pointerActive = false;
+        }
       },
     };
   };

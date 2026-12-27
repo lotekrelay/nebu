@@ -74,6 +74,46 @@ func TestListModelsFiltersTakeSeveralValues(t *testing.T) {
 	if _, err := svc.ListModels(ctx, connect.NewRequest(&v1.ListModelsRequest{RuntimeIds: []string{a, "nope"}})); err == nil || !strings.Contains(err.Error(), `unknown runtime "nope"`) {
 		t.Fatalf("an unknown runtime among several: %v", err)
 	}
+
+	// Multi-kind models match any declared kind, raw/unspecified models match UNSPECIFIED, and opaque custom runtimes match non-components.
+	speech := v1.ModelKind_MODEL_KIND_SPEECH
+	transcription := v1.ModelKind_MODEL_KIND_TRANSCRIPTION
+	unspecified := v1.ModelKind_MODEL_KIND_UNSPECIFIED
+	if err := st.WriteManifest(&v1.StoredModel{
+		SourceId: "src", Repo: "org/audio", Group: "g", FormatId: "gguf", Runtimes: rts.Bit(a),
+		Descriptor_: &v1.Descriptor{Kind: speech, Kinds: []v1.ModelKind{speech, transcription}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteManifest(&v1.StoredModel{
+		SourceId: "src", Repo: "org/raw", Group: "files", FormatId: "raw", Runtimes: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	extraCases := []struct {
+		name string
+		req  *v1.ListModelsRequest
+		want []string
+	}{
+		{"secondary kind in Kinds", &v1.ListModelsRequest{Kinds: []v1.ModelKind{transcription}}, []string{"org/audio"}},
+		{"unspecified matches nil descriptor", &v1.ListModelsRequest{Kinds: []v1.ModelKind{unspecified}}, []string{"org/raw"}},
+		{"opaque custom runtime matches all non-components", &v1.ListModelsRequest{RuntimeIds: []string{runtimes.BuiltInCustomID}}, []string{"org/a", "org/audio", "org/b", "org/c", "org/raw"}},
+	}
+	for _, c := range extraCases {
+		t.Run(c.name, func(t *testing.T) {
+			resp, err := svc.ListModels(ctx, connect.NewRequest(c.req))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, m := range resp.Msg.GetModels() {
+				got = append(got, m.GetRepo())
+			}
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("models %v, want %v", got, c.want)
+			}
+		})
+	}
 }
 
 // A listing by repository keeps each repository's models side by side in the order of its first, across pages

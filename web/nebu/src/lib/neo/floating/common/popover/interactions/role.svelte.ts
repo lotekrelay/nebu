@@ -18,18 +18,19 @@ const ROLE_TO_ARIA = new Map<AriaRole | ComponentRole, AriaRole | false>([
  */
 export function role(options: RoleOptions = {}): Interaction {
   return (ctx) => {
-    const enabled = $derived(options.enabled ?? true);
-    const desiredRole = $derived(options.role);
-    const ariaRole = $derived.by((): AriaRole | false | undefined => {
-      if (desiredRole === undefined) return undefined;
-      return ROLE_TO_ARIA.get(desiredRole) ?? (desiredRole as AriaRole);
-    });
+    const enabled = () => options.enabled ?? true;
+    const resolveAriaRole = (desired: RoleOptions['role']): AriaRole | false | undefined => {
+      if (desired === undefined) return undefined;
+      return ROLE_TO_ARIA.get(desired) ?? (desired as AriaRole);
+    };
 
     return {
       reference: {
         aria: () => {
-          if (!enabled) return {};
+          if (!enabled()) return {};
+          const desiredRole = options.role;
           if (desiredRole === undefined) return {};
+          const ariaRole = resolveAriaRole(desiredRole);
           const open = ctx.popover.open;
           if (ariaRole === 'tooltip' || desiredRole === 'label') {
             const key = desiredRole === 'label' ? 'aria-labelledby' : 'aria-describedby';
@@ -44,7 +45,8 @@ export function role(options: RoleOptions = {}): Interaction {
       },
       floating: {
         aria: () => {
-          if (!enabled) return {};
+          if (!enabled()) return {};
+          const ariaRole = resolveAriaRole(options.role);
           if (ariaRole === undefined || ariaRole === false) return {};
           return { role: ariaRole };
         },

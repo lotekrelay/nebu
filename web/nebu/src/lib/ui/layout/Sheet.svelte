@@ -56,25 +56,25 @@
 
 <div class="sheetwrap" bind:clientWidth={pageWidth}>
 	{#if head}<div class="head">{@render head()}</div>{/if}
-	{#if beside && open}
-		<div class="split">
-			<div class="list">{@render list?.()}</div>
-			<aside class="pane" class:wide>
-				<div class="panel" in:hatch>{@render record()}</div>
-			</aside>
-		</div>
-	{:else}
-		{#if list}<div class="list">{@render list()}</div>{/if}
-		{#if !beside}
-			{#if viewport.mobile}
-				<NeoDialog bind:open modal full filled tabindex={-1} data-focus="self" placement="center" elevation={2} padding="0" borderless slide={!viewport.reducedMotion} onclose={closed}>
-					<div class="sheet mobile">{@render record()}</div>
-				</NeoDialog>
-			{:else}
-				<NeoDrawer bind:open filled tabindex={-1} data-focus="self" placement={side} width="min({drawer}px, 96vw)" elevation={2} padding="0" rounded="md" slide={!viewport.reducedMotion} onclose={closed}>
-					<div class="sheet" class:edged={edge !== undefined} style:width="min({drawer}px, 96vw)">{@render record()}{@render edge?.()}</div>
-				</NeoDrawer>
+	{#if list || (beside && open)}
+		<div class="main" class:split={beside && open}>
+			{#if list}<div class="list">{@render list()}</div>{/if}
+			{#if beside && open}
+				<aside class="pane" class:wide>
+					<div class="panel" in:hatch>{@render record()}</div>
+				</aside>
 			{/if}
+		</div>
+	{/if}
+	{#if !beside}
+		{#if viewport.mobile}
+			<NeoDialog bind:open modal full filled tabindex={-1} data-focus="self" placement="center" elevation={2} padding="0" borderless slide={!viewport.reducedMotion} onclose={closed}>
+				<div class="sheet mobile">{@render record()}</div>
+			</NeoDialog>
+		{:else}
+			<NeoDrawer bind:open filled tabindex={-1} data-focus="self" placement={side} width="min({drawer}px, 96vw)" elevation={2} padding="0" rounded="md" slide={!viewport.reducedMotion} onclose={closed}>
+				<div class="sheet" class:edged={edge !== undefined} style:width="min({drawer}px, 96vw)">{@render record()}{@render edge?.()}</div>
+			</NeoDrawer>
 		{/if}
 	{/if}
 </div>
@@ -91,6 +91,9 @@
 		flex-direction: column;
 		gap: var(--nebu-space-4);
 		min-width: 0;
+	}
+	.main:not(.split) {
+		display: contents;
 	}
 	.split {
 		display: flex;

@@ -21,10 +21,10 @@ function getDelay(value: HoverOptions['delay'], prop: 'open' | 'close'): number 
  */
 export function hover(options: HoverOptions = {}): Interaction {
   return (ctx) => {
-    const enabled = $derived(options.enabled ?? true);
-    const delayOpt = $derived(options.delay ?? 0);
-    const restMs = $derived(options.restMs ?? 0);
-    const move = $derived(options.move ?? true);
+    const enabled = () => options.enabled ?? true;
+    const delayOpt = () => options.delay ?? 0;
+    const restMs = () => options.restMs ?? 0;
+    const move = () => options.move ?? true;
 
     let openTimeout: ReturnType<typeof setTimeout> | -1 = -1;
     let restTimeout: ReturnType<typeof setTimeout> | -1 = -1;
@@ -40,7 +40,7 @@ export function hover(options: HoverOptions = {}): Interaction {
     }
 
     function closeWithDelay(event: Event): void {
-      const closeDelay = getDelay(delayOpt, 'close');
+      const closeDelay = getDelay(delayOpt(), 'close');
       clearOpenTimer();
       if (closeDelay) {
         openTimeout = setTimeout(() => ctx.onOpenChange(false, event, 'hover'), closeDelay);
@@ -50,11 +50,11 @@ export function hover(options: HoverOptions = {}): Interaction {
     }
 
     function onMouseEnter(event: MouseEvent): void {
-      if (!enabled) return;
+      if (!enabled()) return;
       clearOpenTimer();
       blockMouseMove = false;
-      if (restMs > 0 && !getDelay(delayOpt, 'open')) return;
-      const openDelay = getDelay(delayOpt, 'open');
+      if (restMs() > 0 && !getDelay(delayOpt(), 'open')) return;
+      const openDelay = getDelay(delayOpt(), 'open');
       if (openDelay) {
         openTimeout = setTimeout(() => ctx.onOpenChange(true, event, 'hover'), openDelay);
       } else {
@@ -63,28 +63,29 @@ export function hover(options: HoverOptions = {}): Interaction {
     }
 
     function onMouseMove(event: MouseEvent): void {
-      if (!enabled) return;
-      if (move) onMouseEnter(event);
-      if (ctx.popover.open || restMs === 0) return;
+      if (!enabled()) return;
+      if (move()) onMouseEnter(event);
+      const rest = restMs();
+      if (ctx.popover.open || rest === 0) return;
       clearRestTimer();
       restTimeout = setTimeout(() => {
         if (!blockMouseMove) ctx.onOpenChange(true, event, 'hover');
-      }, restMs);
+      }, rest);
     }
 
     function onMouseLeave(event: MouseEvent): void {
-      if (!enabled) return;
+      if (!enabled()) return;
       clearRestTimer();
       closeWithDelay(event);
     }
 
     function onFloatingMouseEnter(): void {
-      if (!enabled) return;
+      if (!enabled()) return;
       clearOpenTimer();
     }
 
     function onFloatingMouseLeave(event: MouseEvent): void {
-      if (!enabled) return;
+      if (!enabled()) return;
       closeWithDelay(event);
     }
 

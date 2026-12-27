@@ -141,12 +141,12 @@
 			<h3 class="title">{g.title}</h3>
 			{@render fields(open ? g.plain : standing(g))}
 			{#if g.advanced.length}
-				<Collapse bind:open={() => open, (v) => fold(g.title, v)} label="Advanced {g.title.toLowerCase()}" quiet indent={false}>
+				<Collapse bind:open={() => opened.has(g.title), (v) => fold(g.title, v)} label="Advanced {g.title.toLowerCase()}" quiet indent={false}>
 					<div class="folded">{@render fields(g.advanced)}</div>
 				</Collapse>
 			{/if}
 		{:else}
-			<Collapse bind:open={() => open, (v) => fold(g.title, v)} label={g.title} group indent={false}>
+			<Collapse bind:open={() => opened.has(g.title), (v) => fold(g.title, v)} label={g.title} group indent={false}>
 				<div class="folded">{@render fields(g.advanced)}</div>
 			</Collapse>
 			{#if !open}{@render fields(standing(g))}{/if}
