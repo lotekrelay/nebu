@@ -198,7 +198,12 @@ func runCustomFiles(ctx context.Context, e *env, args []string) error {
 	execBit := fs.Bool("executable", false, "mark uploaded file executable")
 	readPath := fs.String("read", "", "relative path to print")
 	delPath := fs.String("delete", "", "relative path to delete")
-	if _, err := e.parse(fs, args, 0, 0, "custom files (--runtime ID | --slot ID) [--read PATH | --put PATH --from FILE | --delete PATH]"); err != nil {
+	prefix := fs.String("prefix", "", "relative subdirectory to list (or prefix with --recursive)")
+	query := fs.String("query", "", "case-insensitive filename filter")
+	recursive := fs.Bool("recursive", false, "walk subdirectories recursively")
+	cursor := fs.String("cursor", "", "pagination cursor from previous listing")
+	limit := fs.Uint("limit", 200, "maximum entries per page (max 1000)")
+	if _, err := e.parse(fs, args, 0, 0, "custom files (--runtime ID | --slot ID) [--prefix DIR] [--query TEXT] [--recursive] [--limit N] [--cursor TOKEN] | [--read PATH | --put PATH --from FILE | --delete PATH]"); err != nil {
 		return err
 	}
 	if (*runtimeID == "") == (*slotID == "") {
@@ -257,27 +262,51 @@ func runCustomFiles(ctx context.Context, e *env, args []string) error {
 		}
 		return e.print(resp.Msg, func(w io.Writer) { fmt.Fprintf(w, "deleted %s\n", resp.Msg.GetPath()) })
 	}
+	printListing := func(w io.Writer, root string, files []*v1.CustomRuntimeFile, nextCursor string, truncated bool) {
+		fmt.Fprintf(w, "root: %s\n", root)
+		for _, f := range files {
+			if f.GetDir() {
+				fmt.Fprintf(w, "%s/\t<dir>\n", f.GetPath())
+			} else {
+				fmt.Fprintf(w, "%s\t%d B\n", f.GetPath(), f.GetSizeBytes())
+			}
+		}
+		if nextCursor != "" {
+			fmt.Fprintf(w, "next_cursor: %s\n", nextCursor)
+		}
+		if truncated {
+			fmt.Fprintln(w, "note: recursive scan reached its safety limit; narrow --prefix or --query")
+		}
+	}
 	if *runtimeID != "" {
-		resp, err := e.cl.custom.ListRuntimeFiles(ctx, connect.NewRequest(&v1.ListRuntimeFilesRequest{RuntimeId: *runtimeID}))
+		resp, err := e.cl.custom.ListRuntimeFiles(ctx, connect.NewRequest(&v1.ListRuntimeFilesRequest{
+			RuntimeId: *runtimeID,
+			Prefix:    *prefix,
+			Query:     *query,
+			Recursive: *recursive,
+			Cursor:    *cursor,
+			Limit:     uint32(*limit),
+		}))
 		if err != nil {
 			return err
 		}
 		return e.print(resp.Msg, func(w io.Writer) {
-			fmt.Fprintf(w, "root: %s\n", resp.Msg.GetRoot())
-			for _, f := range resp.Msg.GetFiles() {
-				fmt.Fprintf(w, "%s\t%d B\n", f.GetPath(), f.GetSizeBytes())
-			}
+			printListing(w, resp.Msg.GetRoot(), resp.Msg.GetFiles(), resp.Msg.GetNextCursor(), resp.Msg.GetTruncated())
 		})
 	}
-	resp, err := e.cl.custom.ListSlotFiles(ctx, connect.NewRequest(&v1.ListSlotFilesRequest{SlotId: *slotID}))
+	resp, err := e.cl.custom.ListSlotFiles(ctx, connect.NewRequest(&v1.ListSlotFilesRequest{
+		SlotId:    *slotID,
+		Prefix:    *prefix,
+		Query:     *query,
+		Recursive: *recursive,
+		Cursor:    *cursor,
+		Limit:     uint32(*limit),
+	}))
 	if err != nil {
 		return err
 	}
 	return e.print(resp.Msg, func(w io.Writer) {
-		fmt.Fprintf(w, "root: %s\n", resp.Msg.GetRoot())
-		for _, f := range resp.Msg.GetFiles() {
-			fmt.Fprintf(w, "%s\t%d B\n", f.GetPath(), f.GetSizeBytes())
-		}
+		printListing(w, resp.Msg.GetRoot(), resp.Msg.GetFiles(), resp.Msg.GetNextCursor(), resp.Msg.GetTruncated())
 	})
 }
 

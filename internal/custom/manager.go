@@ -150,8 +150,8 @@ func (m *Manager) Get(id string) (*v1.CustomRuntime, error) {
 	}
 	rec := proto.Clone(e.rec).(*v1.CustomRuntime)
 	if rec.GetBundleDir() != "" {
-		if files, err := listDirFiles(rec.GetBundleDir(), ""); err == nil {
-			rec.Files = files
+		if res, err := listDirFiles(context.Background(), rec.GetBundleDir(), ListFilesOptions{Limit: defaultListLimit}); err == nil {
+			rec.Files = res.Files
 		}
 	}
 	return rec, nil
@@ -352,13 +352,12 @@ func (m *Manager) RuntimeBundleDir(runtimeID string) (string, bool, error) {
 }
 
 // ListRuntimeFiles lists files inside a custom runtime's bundle directory.
-func (m *Manager) ListRuntimeFiles(runtimeID, prefix string) (string, []*v1.CustomRuntimeFile, error) {
+func (m *Manager) ListRuntimeFiles(ctx context.Context, runtimeID string, opts ListFilesOptions) (ListFilesResult, error) {
 	dir, _, err := m.RuntimeBundleDir(runtimeID)
 	if err != nil {
-		return "", nil, err
+		return ListFilesResult{}, err
 	}
-	files, err := listDirFiles(dir, prefix)
-	return dir, files, err
+	return listDirFiles(ctx, dir, opts)
 }
 
 // ReadRuntimeFile reads a file from a custom runtime's bundle directory.
@@ -409,13 +408,12 @@ func (m *Manager) DeleteRuntimeFile(runtimeID, rel string) (string, error) {
 }
 
 // ListSlotFiles lists files inside a slot's persistent workspace directory.
-func (m *Manager) ListSlotFiles(slotKey, prefix string) (string, []*v1.CustomRuntimeFile, error) {
+func (m *Manager) ListSlotFiles(ctx context.Context, slotKey string, opts ListFilesOptions) (ListFilesResult, error) {
 	dir := m.SlotStateDir(slotKey)
 	if dir == "" {
-		return "", nil, fmt.Errorf("%w: state directory is not configured", ErrInvalid)
+		return ListFilesResult{}, fmt.Errorf("%w: state directory is not configured", ErrInvalid)
 	}
-	files, err := listDirFiles(dir, prefix)
-	return dir, files, err
+	return listDirFiles(ctx, dir, opts)
 }
 
 // ReadSlotFile reads a file from a slot's persistent workspace directory.

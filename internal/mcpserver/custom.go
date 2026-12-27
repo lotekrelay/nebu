@@ -41,7 +41,11 @@ type previewCustomRuntimeIn struct {
 
 type listRuntimeFilesIn struct {
 	RuntimeID string `json:"runtime_id" jsonschema:"custom runtime id"`
-	Prefix    string `json:"prefix,omitempty" jsonschema:"optional relative path prefix filter"`
+	Prefix    string `json:"prefix,omitempty" jsonschema:"relative subdirectory to list (or path prefix when recursive is true); empty lists root"`
+	Query     string `json:"query,omitempty" jsonschema:"optional case-insensitive filename filter"`
+	Recursive bool   `json:"recursive,omitempty" jsonschema:"walk subdirectories recursively (bounded) instead of listing one directory level"`
+	Cursor    string `json:"cursor,omitempty" jsonschema:"pagination cursor returned as next_cursor by the previous call"`
+	Limit     uint32 `json:"limit,omitempty" jsonschema:"maximum entries returned per page (default 200, max 1000)"`
 }
 
 type readRuntimeFileIn struct {
@@ -64,8 +68,12 @@ type deleteRuntimeFileIn struct {
 }
 
 type listSlotFilesIn struct {
-	SlotID string `json:"slot_id" jsonschema:"slot id, slot name, or standalone instance name"`
-	Prefix string `json:"prefix,omitempty" jsonschema:"optional relative path prefix filter"`
+	SlotID    string `json:"slot_id" jsonschema:"slot id, slot name, or standalone instance name"`
+	Prefix    string `json:"prefix,omitempty" jsonschema:"relative subdirectory to list (or path prefix when recursive is true); empty lists root"`
+	Query     string `json:"query,omitempty" jsonschema:"optional case-insensitive filename filter"`
+	Recursive bool   `json:"recursive,omitempty" jsonschema:"walk subdirectories recursively (bounded) instead of listing one directory level"`
+	Cursor    string `json:"cursor,omitempty" jsonschema:"pagination cursor returned as next_cursor by the previous call"`
+	Limit     uint32 `json:"limit,omitempty" jsonschema:"maximum entries returned per page (default 200, max 1000)"`
 }
 
 type readSlotFileIn struct {
@@ -183,10 +191,17 @@ func (n *nebu) addCustomTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_runtime_files",
-		Description: "Lists files inside a custom runtime's bundle directory (scripts, binaries, configs, runtime.yaml).",
+		Description: "Lists immediate entries inside a custom runtime's bundle directory (or a subdirectory via prefix), with optional query filtering, pagination, or bounded recursive search.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listRuntimeFilesIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.custom.ListRuntimeFiles(ctx, connect.NewRequest(&v1.ListRuntimeFilesRequest{RuntimeId: in.RuntimeID, Prefix: in.Prefix}))
+		r, err := n.custom.ListRuntimeFiles(ctx, connect.NewRequest(&v1.ListRuntimeFilesRequest{
+			RuntimeId: in.RuntimeID,
+			Prefix:    in.Prefix,
+			Query:     in.Query,
+			Recursive: in.Recursive,
+			Cursor:    in.Cursor,
+			Limit:     in.Limit,
+		}))
 		return n.as(true)(msgOf(r, err))
 	})
 
@@ -230,10 +245,17 @@ func (n *nebu) addCustomTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_slot_files",
-		Description: "Lists files inside a slot's (or standalone instance's) persistent state workspace directory.",
+		Description: "Lists immediate entries inside a slot's (or standalone instance's) persistent state workspace directory (or a subdirectory via prefix), with optional query filtering, pagination, or bounded recursive search.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listSlotFilesIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.custom.ListSlotFiles(ctx, connect.NewRequest(&v1.ListSlotFilesRequest{SlotId: in.SlotID, Prefix: in.Prefix}))
+		r, err := n.custom.ListSlotFiles(ctx, connect.NewRequest(&v1.ListSlotFilesRequest{
+			SlotId:    in.SlotID,
+			Prefix:    in.Prefix,
+			Query:     in.Query,
+			Recursive: in.Recursive,
+			Cursor:    in.Cursor,
+			Limit:     in.Limit,
+		}))
 		return n.as(true)(msgOf(r, err))
 	})
 

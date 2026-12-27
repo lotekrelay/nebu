@@ -388,12 +388,26 @@ message PreviewCustomRuntimeResponse {
 
 message ListRuntimeFilesRequest {
   string runtime_id = 1 [(buf.validate.field).string.min_len = 1];
+  // Relative subdirectory to list, or path prefix when recursive is true. Empty lists the root directory.
   string prefix = 2;
+  // Case-insensitive filter matched against entry names, or relative paths when recursive is true.
+  string query = 3 [(buf.validate.field).string.max_len = 256];
+  // When true, walks subdirectories recursively (bounded by a scan safety cap) instead of listing one directory level.
+  bool recursive = 4;
+  // Pagination cursor returned as next_cursor by the previous response.
+  string cursor = 5;
+  // Maximum entries returned per page (default 200, max 1000).
+  uint32 limit = 6 [(buf.validate.field).uint32.lte = 1000];
 }
 
 message ListRuntimeFilesResponse {
   string root = 1;
   repeated CustomRuntimeFile files = 2;
+  string next_cursor = 3;
+  // Total matching entries when known (zero when pagination or truncation in recursive mode leaves the full count unknown).
+  uint32 total = 4;
+  // True when a recursive scan hit its safety cap before visiting every directory on disk.
+  bool truncated = 5;
 }
 
 message ReadRuntimeFileRequest {
@@ -432,12 +446,26 @@ message DeleteRuntimeFileResponse {
 
 message ListSlotFilesRequest {
   string slot_id = 1 [(buf.validate.field).string.min_len = 1];
+  // Relative subdirectory to list, or path prefix when recursive is true. Empty lists the root directory.
   string prefix = 2;
+  // Case-insensitive filter matched against entry names, or relative paths when recursive is true.
+  string query = 3 [(buf.validate.field).string.max_len = 256];
+  // When true, walks subdirectories recursively (bounded by a scan safety cap) instead of listing one directory level.
+  bool recursive = 4;
+  // Pagination cursor returned as next_cursor by the previous response.
+  string cursor = 5;
+  // Maximum entries returned per page (default 200, max 1000).
+  uint32 limit = 6 [(buf.validate.field).uint32.lte = 1000];
 }
 
 message ListSlotFilesResponse {
   string root = 1;
   repeated CustomRuntimeFile files = 2;
+  string next_cursor = 3;
+  // Total matching entries when known (zero when pagination or truncation in recursive mode leaves the full count unknown).
+  uint32 total = 4;
+  // True when a recursive scan hit its safety cap before visiting every directory on disk.
+  bool truncated = 5;
 }
 
 message ReadSlotFileRequest {

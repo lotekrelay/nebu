@@ -3,6 +3,7 @@ package custom
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,9 +189,17 @@ func TestManagerDropInWatchPutDeleteAndJailedFiles(t *testing.T) {
 	if _, err := mgr.PutSlotFile("my-echo", "world/server.properties", []byte("motd=Nebu\n"), false); err != nil {
 		t.Fatalf("PutSlotFile: %v", err)
 	}
-	_, slotFiles, err := mgr.ListSlotFiles("my-echo", "")
-	if err != nil || len(slotFiles) < 2 {
-		t.Fatalf("ListSlotFiles = %+v err=%v", slotFiles, err)
+	shallowRes, err := mgr.ListSlotFiles(ctx, "my-echo", ListFilesOptions{})
+	if err != nil || len(shallowRes.Files) != 1 || !shallowRes.Files[0].GetDir() || shallowRes.Files[0].GetPath() != "world" {
+		t.Fatalf("ListSlotFiles shallow = %+v err=%v", shallowRes, err)
+	}
+	subRes, err := mgr.ListSlotFiles(ctx, "my-echo", ListFilesOptions{Prefix: "world"})
+	if err != nil || len(subRes.Files) != 1 || subRes.Files[0].GetPath() != "world/server.properties" {
+		t.Fatalf("ListSlotFiles subdir = %+v err=%v", subRes, err)
+	}
+	recRes, err := mgr.ListSlotFiles(ctx, "my-echo", ListFilesOptions{Recursive: true})
+	if err != nil || len(recRes.Files) != 2 {
+		t.Fatalf("ListSlotFiles recursive = %+v err=%v", recRes, err)
 	}
 
 	// Delete respects InUse unless force=true.
@@ -281,5 +290,129 @@ lifecycle:
 	}
 	if prev.GetPrepareEnv()["NEBU_LIFECYCLE_PHASE"] != "prepare" || !strings.HasSuffix(prev.GetPrepareEnv()["PIXI_HOME"], "/.pixi") {
 		t.Fatalf("unexpected prepare preview env: %+v", prev.GetPrepareEnv())
+	}
+}
+
+func TestListDirFilesShallowRecursivePaginationAndBounds(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+
+	// Create top-level files, nested directories, and a deep .venv-like tree.
+	mustWrite := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("z-readme.md", "hi")
+	mustWrite("a-config.yaml", "k: v")
+	mustWrite("configs/app.yaml", "port: 8080")
+	mustWrite("configs/db.json", "{}")
+	for i := range 25 {
+		mustWrite(fmt.Sprintf(".venv/lib/pkg/mod_%02d.py", i), "x = 1\n")
+	}
+
+	// Escaping symlink must be hidden; in-jail symlinked dir must work.
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "configs"), filepath.Join(root, "cfg-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Shallow root listing returns ONLY immediate entries (dirs first, sorted), ignoring nested .venv files and escaping symlink.
+	res, err := listDirFiles(ctx, root, ListFilesOptions{})
+	if err != nil {
+		t.Fatalf("shallow root: %v", err)
+	}
+	if res.Total != 5 || len(res.Files) != 5 || res.NextCursor != "" || res.Truncated {
+		t.Fatalf("shallow root got total=%d len=%d next=%q trunc=%v files=%+v", res.Total, len(res.Files), res.NextCursor, res.Truncated, res.Files)
+	}
+	// Expected order: dirs (.venv, cfg-link, configs) then files (a-config.yaml, z-readme.md).
+	wantPaths := []string{".venv", "cfg-link", "configs", "a-config.yaml", "z-readme.md"}
+	for i, want := range wantPaths {
+		if res.Files[i].GetPath() != want {
+			t.Fatalf("files[%d] = %q, want %q", i, res.Files[i].GetPath(), want)
+		}
+		wantDir := i < 3
+		if res.Files[i].GetDir() != wantDir {
+			t.Fatalf("files[%d] (%q) dir=%v, want %v", i, want, res.Files[i].GetDir(), wantDir)
+		}
+	}
+
+	// 2. Pagination across shallow listing with Limit=2 returns every entry once.
+	var paged []string
+	cursor := ""
+	for {
+		p, err := listDirFiles(ctx, root, ListFilesOptions{Limit: 2, Cursor: cursor})
+		if err != nil {
+			t.Fatalf("paged cursor=%q: %v", cursor, err)
+		}
+		if p.Total != 5 {
+			t.Fatalf("paged total=%d, want 5", p.Total)
+		}
+		for _, f := range p.Files {
+			paged = append(paged, f.GetPath())
+		}
+		if p.NextCursor == "" {
+			break
+		}
+		cursor = p.NextCursor
+	}
+	if strings.Join(paged, ",") != strings.Join(wantPaths, ",") {
+		t.Fatalf("paged = %v, want %v", paged, wantPaths)
+	}
+
+	// 3. In-jail symlinked directory can be browsed both shallowly and recursively.
+	linkShallow, err := listDirFiles(ctx, root, ListFilesOptions{Prefix: "cfg-link"})
+	if err != nil || len(linkShallow.Files) != 2 || linkShallow.Files[0].GetPath() != "cfg-link/app.yaml" {
+		t.Fatalf("linkShallow = %+v err=%v", linkShallow, err)
+	}
+	linkRec, err := listDirFiles(ctx, root, ListFilesOptions{Prefix: "cfg-link", Recursive: true, Query: "yaml"})
+	if err != nil || len(linkRec.Files) != 1 || linkRec.Files[0].GetPath() != "cfg-link/app.yaml" {
+		t.Fatalf("linkRec = %+v err=%v", linkRec, err)
+	}
+
+	// 4. Recursive search finds matches across subdirectories and paginates.
+	rec1, err := listDirFiles(ctx, root, ListFilesOptions{Recursive: true, Query: "yaml", Limit: 1})
+	if err != nil || len(rec1.Files) != 1 || rec1.NextCursor == "" {
+		t.Fatalf("rec1 = %+v err=%v", rec1, err)
+	}
+	rec2, err := listDirFiles(ctx, root, ListFilesOptions{Recursive: true, Query: "yaml", Limit: 1, Cursor: rec1.NextCursor})
+	if err != nil || len(rec2.Files) != 1 || rec2.NextCursor != "" || rec2.Total != 2 {
+		t.Fatalf("rec2 = %+v err=%v", rec2, err)
+	}
+
+	// 5. Recursive scan enforces maxWalkEntries safety cap and sets Truncated=true.
+	capped, err := listDirFiles(ctx, root, ListFilesOptions{Recursive: true, Query: "nonexistent-needle", maxWalkEntries: 10})
+	if err != nil || !capped.Truncated || len(capped.Files) != 0 {
+		t.Fatalf("capped = %+v err=%v", capped, err)
+	}
+
+	// 6. Traversal, absolute paths, and escaping symlinks are rejected.
+	for _, bad := range []string{"../etc", "/etc", "configs/../../etc", "escape.txt"} {
+		if _, err := listDirFiles(ctx, root, ListFilesOptions{Prefix: bad}); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("prefix %q err = %v, want ErrPathEscape", bad, err)
+		}
+	}
+
+	// 7. Invalid cursor returns ErrInvalid.
+	if _, err := listDirFiles(ctx, root, ListFilesOptions{Cursor: "not-a-number"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid cursor err = %v, want ErrInvalid", err)
+	}
+
+	// 8. Cancelled context stops immediately.
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := listDirFiles(cctx, root, ListFilesOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled ctx err = %v, want context.Canceled", err)
 	}
 }

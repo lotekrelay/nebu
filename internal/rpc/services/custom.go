@@ -73,12 +73,24 @@ func (s *CustomRuntimeService) PreviewCustomRuntime(ctx context.Context, req *co
 	return reply(resp, err)
 }
 
-func (s *CustomRuntimeService) ListRuntimeFiles(_ context.Context, req *connect.Request[v1.ListRuntimeFilesRequest]) (*connect.Response[v1.ListRuntimeFilesResponse], error) {
+func (s *CustomRuntimeService) ListRuntimeFiles(ctx context.Context, req *connect.Request[v1.ListRuntimeFilesRequest]) (*connect.Response[v1.ListRuntimeFilesResponse], error) {
 	if s.custom == nil {
 		return nil, wrap(custom.ErrUnknownCustomRuntime)
 	}
-	root, files, err := s.custom.ListRuntimeFiles(req.Msg.GetRuntimeId(), req.Msg.GetPrefix())
-	return reply(&v1.ListRuntimeFilesResponse{Root: root, Files: files}, err)
+	res, err := s.custom.ListRuntimeFiles(ctx, req.Msg.GetRuntimeId(), custom.ListFilesOptions{
+		Prefix:    req.Msg.GetPrefix(),
+		Query:     req.Msg.GetQuery(),
+		Recursive: req.Msg.GetRecursive(),
+		Cursor:    req.Msg.GetCursor(),
+		Limit:     req.Msg.GetLimit(),
+	})
+	return reply(&v1.ListRuntimeFilesResponse{
+		Root:       res.Root,
+		Files:      res.Files,
+		NextCursor: res.NextCursor,
+		Total:      res.Total,
+		Truncated:  res.Truncated,
+	}, err)
 }
 
 func (s *CustomRuntimeService) ReadRuntimeFile(_ context.Context, req *connect.Request[v1.ReadRuntimeFileRequest]) (*connect.Response[v1.ReadRuntimeFileResponse], error) {
@@ -122,12 +134,24 @@ func (s *CustomRuntimeService) resolveSlotKey(idOrName string) string {
 	return idOrName
 }
 
-func (s *CustomRuntimeService) ListSlotFiles(_ context.Context, req *connect.Request[v1.ListSlotFilesRequest]) (*connect.Response[v1.ListSlotFilesResponse], error) {
+func (s *CustomRuntimeService) ListSlotFiles(ctx context.Context, req *connect.Request[v1.ListSlotFilesRequest]) (*connect.Response[v1.ListSlotFilesResponse], error) {
 	if s.custom == nil {
 		return nil, wrap(custom.ErrInvalid)
 	}
-	root, files, err := s.custom.ListSlotFiles(s.resolveSlotKey(req.Msg.GetSlotId()), req.Msg.GetPrefix())
-	return reply(&v1.ListSlotFilesResponse{Root: root, Files: files}, err)
+	res, err := s.custom.ListSlotFiles(ctx, s.resolveSlotKey(req.Msg.GetSlotId()), custom.ListFilesOptions{
+		Prefix:    req.Msg.GetPrefix(),
+		Query:     req.Msg.GetQuery(),
+		Recursive: req.Msg.GetRecursive(),
+		Cursor:    req.Msg.GetCursor(),
+		Limit:     req.Msg.GetLimit(),
+	})
+	return reply(&v1.ListSlotFilesResponse{
+		Root:       res.Root,
+		Files:      res.Files,
+		NextCursor: res.NextCursor,
+		Total:      res.Total,
+		Truncated:  res.Truncated,
+	}, err)
 }
 
 func (s *CustomRuntimeService) ReadSlotFile(_ context.Context, req *connect.Request[v1.ReadSlotFileRequest]) (*connect.Response[v1.ReadSlotFileResponse], error) {
