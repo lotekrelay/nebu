@@ -38,9 +38,10 @@ type ranged interface {
 // The bytes per second the range streams of one fetch have lately held
 type pace struct {
 	// How long a stream's reads wait on the network between judgements
-	window time.Duration
-	mu     sync.Mutex
-	best   float64
+	window   time.Duration
+	mu       sync.Mutex
+	best     float64
+	peakRate float64
 }
 
 // Takes a stream's rate over one tick into the pace, the fastest lately seen
@@ -48,6 +49,15 @@ func (p *pace) raise(rate float64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.best = max(rate, p.best*0.9)
+	if rate > p.peakRate {
+		p.peakRate = rate
+	}
+}
+
+func (p *pace) peak() float64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.peakRate
 }
 
 // Reports whether a stream's rate over a window lags the pace, with the pace it was held against
@@ -149,7 +159,7 @@ func WithNotes(ctx context.Context, note func(line string)) context.Context {
 // Writes a recovery line to the fetcher's log and to the notes of ctx
 func (f *Fetcher) note(ctx context.Context, format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
-	f.Log.Debug(line)
+	f.log().Debug(line)
 	if note, ok := ctx.Value(notesKey{}).(func(string)); ok {
 		note(line)
 	}

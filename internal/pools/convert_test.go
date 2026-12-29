@@ -55,7 +55,6 @@ func TestRuntimeNamesMatchScrapeTable(t *testing.T) {
 		{runtimes.SGLangOmni{}, false, true},
 		{runtimes.NeMo{}, true, false},
 		{runtimes.SDCpp{}, false, true},
-		{runtimes.Hear{}, false, true},
 		{runtimes.Relay{Speaks: v1.ApiFlavor_API_FLAVOR_OPENAI}, false, true},
 		{runtimes.Relay{Speaks: v1.ApiFlavor_API_FLAVOR_ANTHROPIC}, false, true},
 		{runtimes.Custom{}, false, false},

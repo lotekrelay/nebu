@@ -1,5 +1,5 @@
 import { flushSync, untrack } from 'svelte';
-import { audioFormat, type ModelEntry } from '#lib/api/gateway.js';
+import { audioFormat } from '#lib/api/gateway.js';
 import { SpeechStream } from '#lib/api/speech.js';
 import { reason, rpc } from '#lib/api/transport.js';
 import { decode, PcmPlayer, setVolume, setVolumeGhost, volume, wavOf } from '#lib/audio/pcm.js';
@@ -7,10 +7,12 @@ import { live } from '#lib/live/events.svelte.js';
 import { speaksIn } from '#lib/pages/voices/voices.js';
 import type { ChatTurn } from '#lib/proto/nebu/v1/chat_pb.js';
 import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
+import { ModelKind } from '#lib/proto/nebu/v1/model_pb.js';
 import type { SpeechRoute, TranscriptionRoute, Voice as KeptVoice } from '#lib/proto/nebu/v1/voice_pb.js';
 import { toast } from '#lib/shell/notify.svelte.js';
 
 export const browserVoice = 'browser';
+export const browserTranscriber = 'browser';
 export const canRecord = typeof MediaRecorder !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function';
 
 const prefix = 'nebu.chat.voice.';
@@ -31,10 +33,6 @@ function write(key: string, value: unknown): void {
 	} catch {
 		return;
 	}
-}
-
-export function transcribes(m: ModelEntry): boolean {
-	return m.ready && m.capabilities.includes('transcription');
 }
 
 // The media types of files a browser may hand over with none, by the end of their names
@@ -182,13 +180,17 @@ class Voice {
 	auto = $state(read('auto', false));
 	// How loud speech is played, from nothing to one
 	volume = $state(volume());
-	// The route that transcribes dictation and calls, the gateway default when empty
+	// The route that transcribes dictation and calls, browser tinyasr when empty or 'browser'
 	listen = $state(read('listen', ''));
+	// Language for browser tinyasr transcription: empty for browser default, 'auto' for language detection, or a code
+	listenLang = $state(read('listenLang', ''));
 	// The routes that speak, the ones that transcribe, the voices kept, and what a request naming none is served by
 	speech = $state.raw<SpeechRoute[]>([]);
 	transcribers = $state.raw<TranscriptionRoute[]>([]);
 	kept = $state.raw<KeptVoice[]>([]);
 	defaults = $state.raw({ speech: '', transcription: '' });
+	// Whether the host has a speech route, a stored speech model, or a speech-enabled runtime
+	available = $state(false);
 	// Whether the routes and voices were ever listed
 	loaded = $state(false);
 	voices = $state.raw<SpeechSynthesisVoice[]>([]);
@@ -238,6 +240,10 @@ class Voice {
 				if (!untrack(() => this.ghost || this.#reverting)) write('listen', v);
 			});
 			$effect(() => {
+				const v = this.listenLang;
+				if (!untrack(() => this.ghost || this.#reverting)) write('listenLang', v);
+			});
+			$effect(() => {
 				if (live.snapshotVersion > 0 && this.#activated) void this.load(true);
 			});
 			$effect(() => {
@@ -248,10 +254,11 @@ class Voice {
 		const scheduleReload = () => {
 			if (!this.#activated) return;
 			clearTimeout(reloadTimer);
-			reloadTimer = setTimeout(() => void this.load(true), 300);
+			reloadTimer = setTimeout(() => void this.load(true), 150);
 		};
-		live.on(EventKind.ROUTE, scheduleReload);
-		live.on(EventKind.SETTINGS, scheduleReload);
+		for (const kind of [EventKind.ROUTE, EventKind.SETTINGS, EventKind.MODEL, EventKind.INSTALL, EventKind.CUSTOM_RUNTIME, EventKind.INSTANCE]) {
+			live.on(kind, scheduleReload);
+		}
 		if (typeof speechSynthesis !== 'undefined') {
 			const load = () => (this.voices = speechSynthesis.getVoices());
 			load();
@@ -275,6 +282,7 @@ class Voice {
 			this.browser = read('browser', '');
 			this.auto = read('auto', false);
 			this.listen = read('listen', '');
+			this.listenLang = read('listenLang', '');
 			this.volume = setVolumeGhost(false);
 			this.ghost = false;
 			flushSync();
@@ -311,20 +319,20 @@ class Voice {
 		return Boolean(this.source && this.source !== browserVoice && !this.routes.includes(this.source));
 	}
 
-	// Ready default transcription route when no explicit listen route is pinned
-	get listenDefault(): string {
-		if (this.defaults.transcription && this.transcribers.some((t) => t.name === this.defaults.transcription)) return this.defaults.transcription;
-		return this.transcribers[0]?.name ?? '';
+	// Effective transcription target: pinned running server route or browser tinyasr by default
+	get effectiveListen(): string {
+		if (this.listen && this.listen !== browserTranscriber && this.transcribers.some((t) => t.name === this.listen)) {
+			return this.listen;
+		}
+		return browserTranscriber;
 	}
 
-	// Effective ready transcription route for dictation and calls (falls back if a pinned route stopped)
-	get effectiveListen(): string {
-		if (this.listen && this.transcribers.some((t) => t.name === this.listen)) return this.listen;
-		return this.listenDefault;
+	get usingBrowserListen(): boolean {
+		return this.effectiveListen === browserTranscriber;
 	}
 
 	get listenStopped(): boolean {
-		return Boolean(this.listen && !this.transcribers.some((t) => t.name === this.listen));
+		return Boolean(this.listen && this.listen !== browserTranscriber && !this.transcribers.some((t) => t.name === this.listen));
 	}
 
 	get chosen(): string {
@@ -369,6 +377,39 @@ class Voice {
 		return this.spokenFor(this.effectiveSpeech);
 	}
 
+	// Whether the /voices page should be shown: true when a speech route, voice model, or speech-enabled runtime exists
+	get hasVoices(): boolean {
+		if (this.available || this.speech.length > 0 || this.defaults.speech !== '') return true;
+		if (live.ready) {
+			for (const m of live.models.values()) {
+				const d = m.descriptor;
+				if (d && (d.kind === ModelKind.SPEECH || d.kinds.includes(ModelKind.SPEECH))) return true;
+			}
+			for (const cr of live.customRuntimes.values()) {
+				if (cr.valid && cr.spec?.speech?.enabled) return true;
+			}
+			for (const r of live.routes.values()) {
+				const inv = r.status?.inventory;
+				if (inv?.audio?.capabilities.includes('speech') || inv?.modalities.includes('speech')) return true;
+			}
+		}
+		return false;
+	}
+
+	// Clears server-loaded route and voice state on sign-out
+	reset(): void {
+		this.stop();
+		this.speech = [];
+		this.transcribers = [];
+		this.kept = [];
+		this.defaults = { speech: '', transcription: '' };
+		this.available = false;
+		this.loaded = false;
+		this.#activated = false;
+		this.#retryAt = 0;
+		this.#retryDelay = 1000;
+	}
+
 	// Lists what speaks, what transcribes and the voices kept, quietly: the page works without them
 	load(force = false): Promise<void> {
 		this.#activated = true;
@@ -379,6 +420,7 @@ class Voice {
 				this.speech = routes.speech;
 				this.transcribers = routes.transcribers;
 				this.defaults = { speech: routes.defaultSpeech, transcription: routes.defaultTranscription };
+				this.available = routes.available;
 				this.kept = voices.voices;
 				this.loaded = true;
 				this.#retryAt = 0;

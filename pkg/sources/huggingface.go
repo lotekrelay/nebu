@@ -294,9 +294,6 @@ func hubStreams(req *v1.SearchRequest) []hubStream {
 	if len(tags) == 0 || tasks[0] != "" && len(tags) > 1 {
 		tags = []string{""}
 	}
-	if any := Filter(req, FacetTagged); len(any) > 0 {
-		tags = any
-	}
 	var out []hubStream
 	for _, task := range tasks {
 		for _, tag := range tags {

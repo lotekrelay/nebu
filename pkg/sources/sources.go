@@ -94,14 +94,6 @@ type rangedWhole struct {
 	whole Blob
 }
 
-// Blob supporting ranged transfers with rate limits.
-type Ranged interface {
-	Ranged() Blob
-}
-
-// Range transport used for chunked, limited transfers.
-func (r *rangedWhole) Ranged() Blob { return r.Blob }
-
 func (r *rangedWhole) Materialize(ctx context.Context, progress func(int64)) (string, error) {
 	m, ok := r.whole.(Materializer)
 	if !ok {

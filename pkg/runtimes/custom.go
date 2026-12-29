@@ -322,6 +322,8 @@ func (Custom) Params() []*v1.Param {
 			Description: "OpenAPI 3.x path probed for callable tools and UI forms"},
 		{Name: "mcp_path", Label: "MCP path", Type: v1.ParamType_PARAM_TYPE_STRING, Group: grpInterface, Advanced: true, Placeholder: "/mcp",
 			Description: "Native MCP Streamable HTTP endpoint probed for tools"},
+		{Name: "speech", Label: "Speech (TTS)", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: grpInterface,
+			Description: "Advertise OpenAI-compatible /v1/audio/speech (TTS) capability on this route"},
 		{Name: "inject_gateway", Label: "Inject gateway access", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: grpInterface, Advanced: true,
 			Description: "Inject NEBU_GATEWAY_URL and scoped NEBU_RUNTIME_TOKEN into the process"},
 		{Name: "inject_tools", Label: "Inject slot tools", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: grpInterface, Advanced: true,
@@ -419,7 +421,24 @@ func (Custom) EffectiveSpec(params map[string]string) *v1.CustomRuntimeSpec {
 		spec.Lifecycle.Stop = &v1.CustomStop{Stdin: ss, GraceMs: 15000}
 		spec.Launch.Stdin = true
 	}
+	if paramOn(params, "speech") {
+		spec.Speech = &v1.CustomSpeech{Enabled: true}
+	}
 	return spec
+}
+
+func (Custom) Audio(params map[string]string, _ *v1.RuntimeInventory) ([]string, bool) {
+	if paramOn(params, "speech") {
+		return []string{CapabilitySpeech}, false
+	}
+	return nil, true
+}
+
+func (Custom) Speech(params map[string]string, _ *v1.Descriptor) *SpeechTraits {
+	if paramOn(params, "speech") {
+		return customSpeechTraits(&v1.CustomSpeech{Enabled: true})
+	}
+	return nil
 }
 
 func (c Custom) Launch(in Launch) (*Command, error) {
@@ -468,8 +487,13 @@ func (r *CustomSpecRuntime) Name() string { return cmp.Or(r.spec.GetName(), r.sp
 func (r *CustomSpecRuntime) Description() string {
 	return cmp.Or(r.spec.GetDescription(), "Custom black-box runtime")
 }
-func (r *CustomSpecRuntime) Formats() []string        { return nil }
-func (r *CustomSpecRuntime) Kind() v1.ModelKind       { return v1.ModelKind_MODEL_KIND_UNSPECIFIED }
+func (r *CustomSpecRuntime) Formats() []string { return nil }
+func (r *CustomSpecRuntime) Kind() v1.ModelKind {
+	if r.spec.GetSpeech().GetEnabled() {
+		return v1.ModelKind_MODEL_KIND_SPEECH
+	}
+	return v1.ModelKind_MODEL_KIND_UNSPECIFIED
+}
 func (r *CustomSpecRuntime) Policy() *estimate.Policy { return nil }
 func (r *CustomSpecRuntime) Opaque() bool             { return true }
 func (r *CustomSpecRuntime) BundleDir() string        { return r.bundleDir }
@@ -478,6 +502,15 @@ func (r *CustomSpecRuntime) CustomSpec() *v1.CustomRuntimeSpec {
 }
 func (r *CustomSpecRuntime) EffectiveSpec(_ map[string]string) *v1.CustomRuntimeSpec {
 	return r.CustomSpec()
+}
+func (r *CustomSpecRuntime) Audio(_ map[string]string, _ *v1.RuntimeInventory) ([]string, bool) {
+	if sp := r.spec.GetSpeech(); sp.GetEnabled() {
+		return []string{CapabilitySpeech}, sp.GetChats()
+	}
+	return nil, true
+}
+func (r *CustomSpecRuntime) Speech(_ map[string]string, _ *v1.Descriptor) *SpeechTraits {
+	return customSpeechTraits(r.spec.GetSpeech())
 }
 
 func (r *CustomSpecRuntime) API() v1.ApiFlavor {
@@ -857,7 +890,113 @@ func ValidateCustomSpec(spec *v1.CustomRuntimeSpec) (errs []string, warnings []s
 	if err := checkRefs(spec.GetParams()); err != nil {
 		errs = append(errs, err.Error())
 	}
+
+	if sp := spec.GetSpeech(); sp != nil {
+		if wire := strings.TrimSpace(sp.GetWire()); wire != "" && wireFunc(wire) == nil {
+			errs = append(errs, fmt.Sprintf("speech.wire: unknown wire dialect %q (want one of: lift_all, llamacpp, audiocpp, audiocpp_ref)", wire))
+		}
+		if vp := strings.TrimSpace(sp.GetVoicesPath()); vp != "" && !strings.EqualFold(vp, "none") && !strings.HasPrefix(vp, "/") {
+			errs = append(errs, fmt.Sprintf("speech.voices_path %q must start with / or be \"none\"", vp))
+		}
+		if sp.GetEnabled() {
+			hasModelRoute := false
+			for _, ex := range spec.GetExpose() {
+				if ex.GetModelRoute() {
+					hasModelRoute = true
+					break
+				}
+			}
+			if !hasModelRoute {
+				warnings = append(warnings, "speech.enabled is true without an expose entry setting model_route: true; gateway /v1/audio/speech routing requires model_route: true")
+			}
+		} else if customSpeechHasOptions(sp) {
+			warnings = append(warnings, "speech options are set while speech.enabled is false")
+		}
+	}
 	return errs, warnings
+}
+
+func customSpeechHasOptions(sp *v1.CustomSpeech) bool {
+	if sp == nil {
+		return false
+	}
+	return sp.GetReference() || sp.GetTranscript() || sp.Instructions != nil || sp.GetLanguage() ||
+		sp.GetStreams() || sp.GetSeeds() || sp.GetExtras() || sp.AnyVoice != nil ||
+		sp.GetSampleRate() > 0 || len(sp.GetFormats()) > 0 || len(sp.GetLanguages()) > 0 ||
+		len(sp.GetVoices()) > 0 || strings.TrimSpace(sp.GetVoicesPath()) != "" ||
+		sp.GetChats() || strings.TrimSpace(sp.GetWire()) != ""
+}
+
+func customSpeechTraits(sp *v1.CustomSpeech) *SpeechTraits {
+	if !sp.GetEnabled() {
+		return nil
+	}
+	instructions := true
+	if sp.Instructions != nil {
+		instructions = sp.GetInstructions()
+	}
+	voices := make([]*v1.ModelVoice, 0, len(sp.GetVoices()))
+	for _, v := range sp.GetVoices() {
+		if v == nil || strings.TrimSpace(v.GetName()) == "" {
+			continue
+		}
+		cloned := proto.Clone(v).(*v1.ModelVoice)
+		cloned.Name = strings.TrimSpace(cloned.GetName())
+		if cloned.Label == "" {
+			cloned.Label = cloned.Name
+		}
+		voices = append(voices, cloned)
+	}
+	anyVoice := len(voices) == 0
+	if sp.AnyVoice != nil {
+		anyVoice = sp.GetAnyVoice()
+	}
+	formats := slices.Clone(sp.GetFormats())
+	if len(formats) == 0 {
+		formats = slices.Clone(OpenAISpeechFormats)
+	}
+	rate := int(sp.GetSampleRate())
+	if rate <= 0 {
+		rate = 24000
+	}
+	wire := strings.TrimSpace(sp.GetWire())
+	t := &SpeechTraits{
+		Reference:    sp.GetReference(),
+		Transcript:   sp.GetReference() && sp.GetTranscript(),
+		Instructions: instructions,
+		Language:     sp.GetLanguage(),
+		Streams:      sp.GetStreams(),
+		Seeds:        sp.GetSeeds(),
+		Extras:       sp.GetExtras(),
+		AnyVoice:     anyVoice,
+		Formats:      formats,
+		Rate:         rate,
+		Voices:       voices,
+		Languages:    slices.Clone(sp.GetLanguages()),
+		WireName:     wire,
+		Wire:         wireFunc(wire),
+	}
+	if q := customVoicesQuery(sp); q != nil {
+		t.Queries = []SpeechQuery{*q}
+	}
+	return t
+}
+
+func customVoicesQuery(sp *v1.CustomSpeech) *SpeechQuery {
+	if !sp.GetEnabled() {
+		return nil
+	}
+	vp := strings.TrimSpace(sp.GetVoicesPath())
+	if strings.EqualFold(vp, "none") {
+		return nil
+	}
+	if vp == "" {
+		vp = voicesPath
+	} else if !strings.HasPrefix(vp, "/") {
+		vp = "/" + vp
+	}
+	q := VoicesAt(vp)
+	return &q
 }
 
 func launchCustomSpec(spec *v1.CustomRuntimeSpec, declaredParams []*v1.Param, bundleDir string, in Launch) (*Command, error) {
@@ -1286,8 +1425,17 @@ func customInventory(spec *v1.CustomRuntimeSpec, bundleDir string, in Launch, pa
 			OutputMediaType: op.GetOutputMediaType(),
 		})
 	}
+	var modalities []string
+	if sp := spec.GetSpeech(); sp.GetEnabled() {
+		if sp.GetChats() {
+			modalities = []string{"text", ModalitySpeech}
+		} else {
+			modalities = []string{ModalitySpeech}
+		}
+	}
 	return &v1.RuntimeInventory{
 		Accelerator: acc,
+		Modalities:  modalities,
 		Custom:      ci,
 	}, nil
 }

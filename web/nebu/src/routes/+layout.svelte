@@ -12,6 +12,7 @@
 	import { NeoThemeProvider } from '#lib/neo/providers/index.js';
 	import { session } from '#lib/auth/session.svelte.js';
 	import { live } from '#lib/live/events.svelte.js';
+	import { voice } from '#lib/pages/chat/voice.svelte.js';
 	import { home, pageOf } from '#lib/shell/nav.js';
 	import NotifyBridge from '#lib/shell/NotifyBridge.svelte';
 	import Shell from '#lib/shell/Shell.svelte';
@@ -26,6 +27,11 @@
 	$effect(() => {
 		if (session.signedIn && session.reads) live.start();
 		else live.stop();
+	});
+
+	$effect(() => {
+		if (session.signedIn) void voice.load(true);
+		else voice.reset();
 	});
 
 	// Sends a signed out browser to login and a signed in one away from it, keeping the page asked for
@@ -43,7 +49,11 @@
 		}
 		if (session.signedIn) {
 			const target = pageOf(page.url.pathname);
-			if (target && !target.roles.includes(session.role)) void goto(home(session.role), { replace: true });
+			if (target && !target.roles.includes(session.role)) {
+				void goto(home(session.role), { replace: true });
+			} else if (target?.id === 'voices' && voice.loaded && !voice.hasVoices) {
+				void goto(home(session.role), { replace: true });
+			}
 		}
 	});
 </script>

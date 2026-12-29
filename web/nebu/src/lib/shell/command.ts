@@ -60,8 +60,8 @@ const tabs: { page: string; label: string; href: string }[] = [
 	{ page: 'settings', label: 'Accounts', href: '/settings/accounts' }
 ];
 
-function pageEntries(role: Role): Entry[] {
-	const open = allowed(role);
+function pageEntries(role: Role, voicesAvailable: boolean): Entry[] {
+	const open = allowed(role, voicesAvailable);
 	const byId = new Map(open.map((p) => [p.id, p]));
 	const out: Entry[] = open.map((p: NavPage) => ({ id: `page:${p.id}`, group: 'Pages', label: p.label, icon: p.icon, href: p.path }));
 	for (const t of tabs) {
@@ -94,8 +94,8 @@ function recordEntries(live: Live): Entry[] {
 }
 
 // Pages and records the palette offers within the person's reach
-export function entries(live: Live, role: Role, reads: boolean): Entry[] {
-	return reads ? [...pageEntries(role), ...recordEntries(live)] : pageEntries(role);
+export function entries(live: Live, role: Role, reads: boolean, voicesAvailable = false): Entry[] {
+	return reads ? [...pageEntries(role, voicesAvailable), ...recordEntries(live)] : pageEntries(role, voicesAvailable);
 }
 
 // Shortcuts to page actions

@@ -280,3 +280,73 @@ func TestCappedKeepsBinaryOutOfTraces(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomSpeechRuntimeRoutesAndCapabilities(t *testing.T) {
+	h := newHarness(t, func(s *setup) {
+		s.runtimes.api["custom-tts"] = v1.ApiFlavor_API_FLAVOR_OPAQUE
+	})
+	audio := []byte{0xff, 0xfb, 0x90, 0x44, 0x00, 0xc3, 0x28}
+	var up audioUpstream
+	srv := up.server(t, "audio/mpeg", audio)
+	addr, err := datalayer.ParseAddress(strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := &v1.RuntimeInventory{
+		Modalities: []string{runtimes.ModalitySpeech},
+		Custom:     &v1.CustomInventory{ModelRoute: true},
+		Audio: &v1.AudioCapabilities{
+			Capabilities: []string{runtimes.CapabilitySpeech},
+			Chats:        false,
+			Speech: &v1.SpeechCapabilities{
+				Instructions: true,
+				Streams:      true,
+				AnyVoice:     true,
+				SampleRate:   24000,
+				Formats:      []string{"mp3", "wav", "pcm"},
+				Voices:       []*v1.ModelVoice{{Name: "aria", Label: "aria"}},
+			},
+		},
+	}
+	owner := pools.OwnerRef{Kind: pools.OwnerInstance, ID: "inst-custom-tts"}
+	mem := pools.Membership{
+		Model:     key("custom-tts"),
+		Runtime:   "custom-tts",
+		Protocol:  datalayer.AppProtocolHTTP,
+		Inventory: inv,
+	}
+	eps := []pools.Published{{
+		InstanceID: "inst-custom-tts",
+		NodeID:     testNode,
+		Address:    addr,
+		Ready:      true,
+		Labels:     map[string]string{datalayer.LabelInstance: "inst-custom-tts"},
+	}}
+	if err := h.mgr.Publish(context.Background(), owner, mem, eps); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.mgr.NameRoute(context.Background(), owner, "custom-tts", pools.RouteSpec{ServedName: "custom-tts"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "custom-tts route ready", func() bool {
+		rt, ok := h.g.pools.Route("custom-tts")
+		return ok && rt.GetStatus().GetState() == v1.RouteState_ROUTE_STATE_READY
+	})
+
+	speechRoutes := h.g.SpeechRoutes()
+	if len(speechRoutes) != 1 || speechRoutes[0].GetName() != "custom-tts" || len(speechRoutes[0].GetVoices()) != 1 || speechRoutes[0].GetVoices()[0].GetName() != "aria" {
+		t.Fatalf("SpeechRoutes() = %+v", speechRoutes)
+	}
+	if def := h.g.DefaultSpeechRoute(); def != "custom-tts" {
+		t.Fatalf("DefaultSpeechRoute() = %q, want custom-tts", def)
+	}
+
+	r := h.do(http.MethodPost, chat.OpenAISpeech, `{"model":"custom-tts","input":"hello custom tts","voice":"aria","response_format":"mp3"}`)
+	if r.status != http.StatusOK || !bytes.Equal(r.body, audio) {
+		t.Fatalf("speech response %d %x", r.status, r.body)
+	}
+	path, _, _ := up.seen()
+	if path != chat.OpenAISpeech {
+		t.Fatalf("upstream path = %q, want %q", path, chat.OpenAISpeech)
+	}
+}

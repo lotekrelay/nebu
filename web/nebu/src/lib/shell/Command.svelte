@@ -7,6 +7,7 @@
 	import { useNeoThemeContext } from '#lib/neo/providers/neo-theme-provider-context.svelte.js';
 	import { live } from '#lib/live/events.svelte.js';
 	import { session } from '#lib/auth/session.svelte.js';
+	import { voice } from '#lib/pages/chat/voice.svelte.js';
 	import { viewport } from '#lib/state/viewport.svelte.js';
 	import Str from '#lib/ui/Str.svelte';
 	import { actionEntries, entries, rank, type Entry } from '#lib/shell/command.js';
@@ -22,7 +23,7 @@
 	let input = $state<HTMLInputElement>();
 	let list = $state<HTMLElement>();
 
-	const all = $derived(entries(live, session.role, session.reads));
+	const all = $derived(entries(live, session.role, session.reads, voice.hasVoices));
 	const actions = $derived(actionEntries(session.reads, query, () => theme.update({ theme: theme.theme === 'dark' ? 'light' : 'dark' })));
 	const shown = $derived(rank([...all, ...actions], query));
 	// Hits under their group in first hit order, a group named once however its hits interleave in the ranking

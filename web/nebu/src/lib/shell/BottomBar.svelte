@@ -3,10 +3,11 @@
 	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { NeoDialog } from '#lib/neo/floating/dialog/index.js';
 	import { session } from '#lib/auth/session.svelte.js';
+	import { voice } from '#lib/pages/chat/voice.svelte.js';
 	import { allowed, pageOf } from '#lib/shell/nav.js';
 	import DotsThreeIcon from 'phosphor-svelte/lib/DotsThreeIcon';
 
-	const items = $derived(allowed(session.role));
+	const items = $derived(allowed(session.role, voice.hasVoices));
 	const bar = $derived(items.filter((p) => p.bottom));
 	const rest = $derived(items.filter((p) => !p.bottom));
 	const current = $derived(pageOf(page.url.pathname)?.id);
@@ -21,22 +22,26 @@
 			<span class="tabbody"><item.icon size={20} /><span class="tablabel">{item.label}</span></span>
 		</NeoButton>
 	{/each}
-	<NeoButton text onclick={() => (more = true)} color={moreActive ? 'primary' : undefined} class="tab">
-		<span class="tabbody"><DotsThreeIcon size={20} /><span class="tablabel">More</span></span>
-	</NeoButton>
+	{#if rest.length > 0}
+		<NeoButton text onclick={() => (more = true)} color={moreActive ? 'primary' : undefined} class="tab">
+			<span class="tabbody"><DotsThreeIcon size={20} /><span class="tablabel">More</span></span>
+		</NeoButton>
+	{/if}
 </nav>
 
-<NeoDialog bind:open={more} modal filled placement="bottom" rounded="md" elevation={2} padding="8px" full>
-	<div class="sheet">
-		{#each rest as item (item.id)}
-			{@const active = current === item.id}
-			<NeoButton text href={item.path} color={active ? 'primary' : undefined} onclick={() => (more = false)} class="row">
-				{#snippet icon()}<item.icon size={20} />{/snippet}
-				{item.label}
-			</NeoButton>
-		{/each}
-	</div>
-</NeoDialog>
+{#if rest.length > 0}
+	<NeoDialog bind:open={more} modal filled placement="bottom" rounded="md" elevation={2} padding="8px" full>
+		<div class="sheet">
+			{#each rest as item (item.id)}
+				{@const active = current === item.id}
+				<NeoButton text href={item.path} color={active ? 'primary' : undefined} onclick={() => (more = false)} class="row">
+					{#snippet icon()}<item.icon size={20} />{/snippet}
+					{item.label}
+				</NeoButton>
+			{/each}
+		</div>
+	</NeoDialog>
+{/if}
 
 <style>
 	/* The bar holds the foot of the window however far the page scrolls */

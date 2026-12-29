@@ -8,7 +8,7 @@
 	import { live } from '#lib/live/events.svelte.js';
 	import type { CustomRuntime } from '#lib/proto/nebu/v1/custom_pb.js';
 	import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
-	import { ModelKindSchema } from '#lib/proto/nebu/v1/model_pb.js';
+	import { ModelKind, ModelKindSchema } from '#lib/proto/nebu/v1/model_pb.js';
 	import { ApiFlavorSchema, type RuntimeStatus } from '#lib/proto/nebu/v1/runtime_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 	import Empty from '#lib/ui/Empty.svelte';
@@ -174,6 +174,7 @@
 									{#snippet badges()}
 										{#if !slim}
 											<NeoPill size="small" tinted color="primary" label="custom" />
+											{#if c.spec?.speech?.enabled}<NeoPill size="small" tinted color="success" label="speech" />{/if}
 											{#if c.readOnly}<NeoPill size="small" tinted label="read-only" />{/if}
 										{/if}
 									{/snippet}
@@ -219,6 +220,9 @@
 								{#snippet badges()}
 									{#if !slim && isCustom}
 										<NeoPill size="small" tinted color="primary" label="custom" />
+									{/if}
+									{#if !slim && (r.runtime?.kind === ModelKind.SPEECH || r.runtime?.kinds.includes(ModelKind.SPEECH))}
+										<NeoPill size="small" tinted color="success" label="speech" />
 									{/if}
 									{#if !slim && caps}
 										{#if caps.bench}<NeoPill size="small" tinted color="primary" label="llama-bench" />{/if}

@@ -64,13 +64,17 @@ func NewHTTPWith(endpoint string, client *http.Client) (*HTTP, error) {
 	return &HTTP{http: client, base: base}, nil
 }
 
-// Bounds connection, TLS handshake, and response header waits. Body reads have no deadline because
-// transfer schedules may pause them.
+// Bounds connection, TLS handshake, and response header waits. Body reads are bounded by the transfer pace watcher
+// rather than a fixed timeout.
 func newTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
 	t.TLSHandshakeTimeout = dialTimeout
 	t.ResponseHeaderTimeout = headerTimeout
+	t.MaxIdleConns = 128
+	t.MaxIdleConnsPerHost = 64
+	t.ReadBufferSize = 256 << 10
+	t.WriteBufferSize = 64 << 10
 	return t
 }
 
@@ -615,6 +619,17 @@ func (l *limitedBody) Close() error { return l.closer.Close() }
 
 // Returns blob size
 func (b *RangeBlob) Size() int64 { return b.size }
+
+// Returns the target host for per-host transfer metering.
+func (b *RangeBlob) Host() string {
+	b.mu.Lock()
+	raw := b.url
+	b.mu.Unlock()
+	if u, err := url.Parse(raw); err == nil {
+		return u.Host
+	}
+	return ""
+}
 
 // Releases nothing, ranges are stateless
 func (b *RangeBlob) Close() error { return nil }

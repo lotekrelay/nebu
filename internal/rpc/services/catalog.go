@@ -420,9 +420,6 @@ func (s *SourceService) wanted(in *v1.SearchRequest) (wanted, error) {
 	}
 	var served []string
 	var serves []v1.ModelKind
-	// The task and tags the runtimes asked for file their models under, none once one of them names none
-	task, catalogued := "", true
-	var tagged []string
 	for _, id := range ids {
 		rt, err := s.runtimes.Get(id)
 		if err != nil {
@@ -439,17 +436,6 @@ func (s *SourceService) wanted(in *v1.SearchRequest) (wanted, error) {
 				serves = append(serves, kind)
 			}
 		}
-		c, ok := rt.(runtimes.Catalogued)
-		if !ok {
-			catalogued = false
-			continue
-		}
-		named, tags := c.Catalog()
-		catalogued = catalogued && (task == "" || task == named)
-		task, tagged = named, append(tagged, tags...)
-	}
-	if catalogued && sources.FilterOne(in, sources.FacetTask) == "" {
-		in.Filters[sources.FacetTask], in.Filters[sources.FacetTagged] = task, strings.Join(tagged, ",")
 	}
 	if len(w.formats) == 0 {
 		w.formats = served

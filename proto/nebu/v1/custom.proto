@@ -280,6 +280,42 @@ message CustomInject {
   bool launch_manifest = 5;
 }
 
+// Speech (TTS) endpoint declaration for a custom runtime exposing an OpenAI-compatible /v1/audio/speech endpoint.
+message CustomSpeech {
+  // Enables speech (TTS) capability on this custom runtime.
+  bool enabled = 1;
+  // Whether the endpoint accepts reference clips (ref_audio) for voice cloning or voice design.
+  bool reference = 2;
+  // Whether ref_audio requires ref_text (transcript of the reference clip).
+  bool transcript = 3;
+  // Whether style or voice-design instructions are accepted (defaults true when unset).
+  optional bool instructions = 4;
+  // Whether language is accepted as a request field.
+  bool language = 5;
+  // Whether the endpoint streams audio chunks natively instead of requiring gateway sentence segmentation.
+  bool streams = 6;
+  // Whether seed is accepted for reproducible speech.
+  bool seeds = 7;
+  // Whether extra_params are forwarded to the endpoint.
+  bool extras = 8;
+  // Whether voice names absent from the listed voices are still forwarded (defaults true when voices is empty).
+  optional bool any_voice = 9;
+  // Output PCM sample rate in Hz (defaults to 24000 when zero).
+  uint32 sample_rate = 10;
+  // Encoded response formats supported natively (defaults to OpenAI formats when empty).
+  repeated string formats = 11;
+  // Supported language codes or names. Empty means unrestricted or unspecified.
+  repeated string languages = 12;
+  // Static built-in voices advertised by this runtime.
+  repeated ModelVoice voices = 13;
+  // Optional HTTP GET path polled at readiness to discover voices (defaults to "/v1/audio/voices"; set "none" to disable).
+  string voices_path = 14;
+  // Whether this runtime also serves chat completions alongside speech (defaults false).
+  bool chats = 15;
+  // Optional speech wire dialect ("", "lift_all", "llamacpp", "audiocpp", "audiocpp_ref").
+  string wire = 16;
+}
+
 // Complete declarative specification of a custom runtime.
 message CustomRuntimeSpec {
   string id = 1;
@@ -293,6 +329,7 @@ message CustomRuntimeSpec {
   CustomInject inject = 9;
   repeated Param params = 10;
   repeated string requirements = 11;
+  CustomSpeech speech = 12;
 }
 
 // One file or directory inside a custom runtime bundle or slot workspace.

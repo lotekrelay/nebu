@@ -509,7 +509,7 @@ func (p *Puller) landMesh(ctx context.Context, h *tasks.Handle, l *meshLanding) 
 // Lands one blob: from the members holding the group in link order, the first that serves it,
 // and from the internet when none does and the source answers. The partial is keyed by digest,
 // so a transfer interrupted on one path resumes on whichever picks it up, and the fetcher's
-// workers, chunks, and digest check are the same on both. The task log says where it came from.
+// chunks and digest check are the same on both. The task log says where it came from.
 func (p *Puller) landBlob(ctx context.Context, h *tasks.Handle, l *meshLanding, sa *v1.StoredArtifact) error {
 	a, digest := sa.GetArtifact(), sa.GetDigest()
 	size := int64(a.GetSizeBytes())
@@ -520,8 +520,6 @@ func (p *Puller) landBlob(ctx context.Context, h *tasks.Handle, l *meshLanding, 
 		h.Logf("%s already stored", a.GetPath())
 		return nil
 	}
-	// Transfers between members are not metered by the schedule or held by its windows.
-	mctx := transfer.WithoutSchedule(ctx)
 	partial := p.Store.PartialPath(blobKey(digest))
 	var refused []string
 	for _, from := range l.holders {
@@ -531,7 +529,7 @@ func (p *Puller) landBlob(ctx context.Context, h *tasks.Handle, l *meshLanding, 
 			return err
 		}
 		url := from.Base + "/blobs/" + digest
-		head, err := client.Do(mctx, http.MethodHead, url, nil, nil)
+		head, err := client.Do(ctx, http.MethodHead, url, nil, nil)
 		if err != nil {
 			if ctx.Err() != nil {
 				unlock()
@@ -544,8 +542,8 @@ func (p *Puller) landBlob(ctx context.Context, h *tasks.Handle, l *meshLanding, 
 		head.Body.Close()
 		h.Message("fetching " + a.GetPath() + " from " + from.Name)
 		var added atomic.Int64
-		noted := transfer.WithNotes(mctx, func(line string) { h.Logf("%s from %s: %s", a.GetPath(), from.Name, line) })
-		hexDigest, err := p.Fetcher.Fetch(noted, sources.NewRangeBlob(mctx, client, url, size), partial, store.Hex(digest), func(d int64) {
+		noted := transfer.WithNotes(ctx, func(line string) { h.Logf("%s from %s: %s", a.GetPath(), from.Name, line) })
+		hexDigest, err := p.Fetcher.Fetch(noted, sources.NewRangeBlob(ctx, client, url, size), partial, store.Hex(digest), func(d int64) {
 			added.Add(d)
 			h.Add(d)
 		})

@@ -603,17 +603,7 @@ func (p *Puller) fetch(ctx context.Context, h *tasks.Handle, src sources.Source,
 		return "", err
 	}
 	defer blob.Close()
-	// Use ranged downloads when rate limits or pauses apply.
-	if r, ok := blob.(sources.Ranged); ok && p.Fetcher.Limited() {
-		blob = r.Ranged()
-	}
 	if whole, ok := blob.(sources.Materializer); ok {
-		// Reuse local blobs. Apply pause windows to downloads.
-		if _, onDisk := blob.(interface{ Name() string }); !onDisk {
-			if err := p.Fetcher.Hold(ctx); err != nil {
-				return "", err
-			}
-		}
 		h.Message("fetching " + a.GetPath())
 		var moved int64
 		path, err := whole.Materialize(ctx, func(d int64) {

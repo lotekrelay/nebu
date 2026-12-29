@@ -293,6 +293,73 @@ lifecycle:
 	}
 }
 
+func TestYAMLCodecSpeechSpec(t *testing.T) {
+	raw := `
+id: custom-tts
+name: Custom TTS
+launch:
+  driver: process
+  command: python3
+  args: ["{{.BundleDir}}/server.py", "--port", "{{.Port}}"]
+  model: none
+ports:
+  - name: http
+    protocol: http
+expose:
+  - port: http
+    model_route: true
+    wire_flavor: openai
+speech:
+  enabled: true
+  reference: true
+  transcript: true
+  formats: [wav, pcm]
+  sample_rate: 24000
+  voices:
+    - name: aria
+      language: en
+  voices_path: /v1/audio/voices
+lifecycle:
+  ready:
+    port: http
+    http_path: /health
+`
+	spec, err := ParseYAML([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseYAML: %v", err)
+	}
+	sp := spec.GetSpeech()
+	if sp == nil || !sp.GetEnabled() || !sp.GetReference() || !sp.GetTranscript() || sp.GetSampleRate() != 24000 || len(sp.GetVoices()) != 1 || sp.GetVoices()[0].GetName() != "aria" {
+		t.Fatalf("unexpected speech spec: %+v", sp)
+	}
+	marshaled, err := MarshalYAML(spec)
+	if err != nil {
+		t.Fatalf("MarshalYAML: %v", err)
+	}
+	if !strings.Contains(string(marshaled), "enabled: true") || !strings.Contains(string(marshaled), "voices_path: /v1/audio/voices") {
+		t.Fatalf("unexpected marshaled yaml:\n%s", string(marshaled))
+	}
+
+	reg, err := runtimes.New(runtimes.All())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{Dir: t.TempDir(), StateDir: t.TempDir(), Runtimes: reg, Events: events.New()}
+	if err := mgr.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Put(context.Background(), &v1.PutCustomRuntimeRequest{RawYaml: raw}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	rt, err := reg.Get("custom-tts")
+	if err != nil {
+		t.Fatalf("reg.Get(custom-tts): %v", err)
+	}
+	if rt.Kind() != v1.ModelKind_MODEL_KIND_SPEECH {
+		t.Fatalf("registered custom-tts Kind() = %v, want SPEECH", rt.Kind())
+	}
+}
+
 func TestListDirFilesShallowRecursivePaginationAndBounds(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

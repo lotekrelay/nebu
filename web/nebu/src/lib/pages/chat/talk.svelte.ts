@@ -1,9 +1,11 @@
 import { failure } from '#lib/api/gateway.js';
 import { base64Of, bytesOf, floats, loudness, Microphone, PcmPlayer } from '#lib/audio/pcm.js';
+import { formatLoadProgress, tinyasr, TINYASR_SAMPLE_RATE, type TinyAsrStream } from '#lib/audio/tinyasr.js';
 
-// The rate a call's audio crosses at, both ways, and how much of the microphone one event carries
+// The rate a server-transcribed call's audio crosses at, both ways, and how much of the microphone one event carries
 const rate = 24_000;
 const frameMs = 100;
+const localFrameMs = 40;
 
 // Names the events that cut an answer back, so a refusal of one is known for what it is
 const cutEvent = 'cut';
@@ -25,6 +27,10 @@ export type CallSetup = {
 	voice: string;
 	speak: string;
 	listen: string;
+	// When true, transcribes microphone speech locally in the browser with tinyasr instead of sending audio to the server
+	browserListen?: boolean;
+	// Language code or 'auto' for browser tinyasr transcription
+	language?: string;
 	instructions: string;
 	// What was said before the call, so the model carries on from it
 	history: { role: 'user' | 'assistant'; text: string }[];
@@ -54,18 +60,22 @@ type Event = {
 	response?: { status?: string; status_details?: { reason?: string; error?: { message?: string } } };
 };
 
-// A spoken conversation with a model over the gateway's realtime path: the microphone out, its answers in, and
-// talking over an answer stopping it where it was
+// A spoken conversation with a model over the gateway's realtime path: browser tinyasr or server transcription in,
+// spoken answers out, and talking over an answer stopping it where it was
 export class Call {
 	on = $state(false);
 	phase = $state<CallPhase>('connecting');
 	muted = $state(false);
+	loadingNote = $state('');
+	liveTranscript = $state('');
 	// How loud whoever is making sound is, from nothing to one
 	level = $state(0);
 	seconds = $state(0);
 	#ws: WebSocket | undefined;
 	#ctx: AudioContext | undefined;
 	#mic = new Microphone();
+	#asr: TinyAsrStream | undefined;
+	#abort: AbortController | undefined;
 	#player: PcmPlayer | undefined;
 	#hooks: CallHooks | undefined;
 	// The answer being spoken: its item, its words so far, whether the model is still making it
@@ -80,29 +90,82 @@ export class Call {
 	#voice = 0;
 	#timer: ReturnType<typeof setInterval> | undefined;
 	#frame = 0;
+	#wasMuted = false;
 
 	async start(setup: CallSetup, hooks: CallHooks): Promise<void> {
 		if (this.on) return;
 		this.on = true;
 		this.phase = 'connecting';
 		this.muted = false;
+		this.loadingNote = '';
+		this.liveTranscript = '';
 		this.seconds = 0;
 		this.#hooks = hooks;
+		const abort = new AbortController();
+		this.#abort = abort;
 		try {
 			// The context is made inside the press that started the call, which is when a browser lets one sound
-			try {
-				this.#ctx = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
-			} catch {
+			if (setup.browserListen) {
 				this.#ctx = new AudioContext({ latencyHint: 'interactive' });
+			} else {
+				try {
+					this.#ctx = new AudioContext({ sampleRate: rate, latencyHint: 'interactive' });
+				} catch {
+					this.#ctx = new AudioContext({ latencyHint: 'interactive' });
+				}
 			}
 			const params = new URLSearchParams({ model: setup.model });
 			if (setup.ghost) params.set('ghost', '1');
 			const path = `/v1/realtime?${params.toString()}`;
 			// A socket that fails to open says nothing of why, so the path is asked plainly first: it answers that it
 			// wants a socket when all is well, and with the reason when it is not
-			const probe = await fetch(path, { credentials: 'same-origin', headers: setup.ghost ? { 'X-Nebu-Ghost': '1' } : undefined });
+			const probe = await fetch(path, { credentials: 'same-origin', signal: abort.signal, headers: setup.ghost ? { 'X-Nebu-Ghost': '1' } : undefined });
 			if (probe.status !== 426) throw await failure(probe, '', setup.ghost);
-			await this.#mic.open(this.#ctx, rate, frameMs, (frame) => this.#send(frame));
+			if (abort.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+			if (setup.browserListen) {
+				await this.#mic.openFloat(this.#ctx, TINYASR_SAMPLE_RATE, localFrameMs, (frame) => this.#sendLocal(frame));
+				if (abort.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+				this.#asr = await tinyasr.openStream(
+					{
+						language: setup.language,
+						ghost: setup.ghost,
+						signal: abort.signal,
+						onProgress: (p) => {
+							if (this.on && !abort.signal.aborted) this.loadingNote = formatLoadProgress(p);
+						}
+					},
+					{
+						speechStart: () => {
+							if (!this.on || this.muted) return;
+							this.#silence();
+							this.phase = 'hearing';
+						},
+						partial: (text) => {
+							if (!this.on) return;
+							this.liveTranscript = text;
+							if (!text && this.phase === 'hearing' && !this.#answering) this.#rest();
+						},
+						turn: (text) => {
+							if (!this.on) return;
+							this.liveTranscript = '';
+							this.#silence();
+							this.#hooks?.heard(text);
+							this.#event({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
+							this.#event({ type: 'response.create' });
+							this.phase = 'thinking';
+						},
+						error: (message) => {
+							if (this.on) this.#hooks?.failed(`Transcription failed: ${message}`);
+						}
+					}
+				);
+				this.loadingNote = '';
+				if (abort.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+			} else {
+				await this.#mic.open(this.#ctx, rate, frameMs, (frame) => this.#send(frame));
+				if (abort.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+			}
+			if (this.#ctx.state === 'suspended') await this.#ctx.resume();
 			this.#player = new PcmPlayer(this.#ctx);
 			await this.#open(path, setup);
 		} catch (err) {
@@ -126,7 +189,7 @@ export class Call {
 			let live = false;
 			ws.onopen = () => {
 				live = true;
-				const input = setup.listen ? { transcription: { model: setup.listen } } : {};
+				const input = setup.browserListen ? { turn_detection: null } : setup.listen ? { transcription: { model: setup.listen } } : {};
 				const output: Record<string, string> = {};
 				if (setup.voice) output['voice'] = setup.voice;
 				if (setup.speak) output['model'] = setup.speak;
@@ -158,6 +221,22 @@ export class Call {
 		if (this.muted || this.phase === 'connecting') return;
 		this.#voice = Math.max(this.#voice, loudness(frame));
 		this.#event({ type: 'input_audio_buffer.append', audio: base64Of(new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength)) });
+	}
+
+	#sendLocal(frame: Float32Array): void {
+		if (this.phase === 'connecting') return;
+		if (this.muted) {
+			if (!this.#wasMuted) {
+				this.#wasMuted = true;
+				this.#asr?.reset();
+				this.liveTranscript = '';
+				if (this.phase === 'hearing' && !this.#answering) this.#rest();
+			}
+			return;
+		}
+		this.#wasMuted = false;
+		this.#voice = Math.max(this.#voice, loudness(frame));
+		this.#asr?.push(frame);
 	}
 
 	#take(ev: Event): void {
@@ -272,6 +351,8 @@ export class Call {
 	// Says something typed, answered aloud as something spoken is
 	say(text: string): void {
 		this.#silence();
+		this.#asr?.reset();
+		this.liveTranscript = '';
 		this.#event({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
 		this.#event({ type: 'response.create' });
 		this.phase = 'thinking';
@@ -286,9 +367,13 @@ export class Call {
 
 	#close(): void {
 		this.on = false;
+		this.#abort?.abort();
+		this.#abort = undefined;
 		clearInterval(this.#timer);
 		cancelAnimationFrame(this.#frame);
 		this.#mic.close();
+		this.#asr?.close();
+		this.#asr = undefined;
 		this.#player?.stop();
 		this.#player = undefined;
 		const ws = this.#ws;
@@ -302,6 +387,9 @@ export class Call {
 		this.#hooks = undefined;
 		this.#item = this.#words = this.#cut = this.#cutWords = '';
 		this.#answering = false;
+		this.#wasMuted = false;
+		this.loadingNote = '';
+		this.liveTranscript = '';
 		this.level = 0;
 	}
 }

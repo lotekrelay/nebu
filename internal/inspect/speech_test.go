@@ -1,6 +1,8 @@
 package inspect
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"slices"
 	"testing"
@@ -54,16 +56,25 @@ func TestSpeechPartsOfARepositoryLoadedAsPublished(t *testing.T) {
 	}
 }
 
-// Speech and transcription are kinds apart. Graphs that say nothing of themselves are a speech model in a repository
-// filed as speech, which the transcriber is no runtime for, and a transcription model in one filed as transcribing,
-// which the speech runtimes that transcribe nothing are no runtimes for. An export of the transcriber's own
-// architecture is a transcription model whatever its repository is filed as, and a speech model filed under both is both
+// Speech and transcription are kinds apart. Weights that say nothing of themselves are a speech model in a repository
+// filed as speech, and a transcription model in one filed as transcribing, which speech runtimes that transcribe nothing
+// are no runtimes for. A speech model filed under both is both.
 func TestSpeechAndTranscriptionAreFiledApart(t *testing.T) {
 	ctx := context.Background()
 	speaks, hears := v1.ModelKind_MODEL_KIND_SPEECH, v1.ModelKind_MODEL_KIND_TRANSCRIPTION
-	graphs := map[string][]byte{"onnx/model.onnx": []byte("graph")}
-	export := map[string][]byte{"encoder-model.onnx": []byte("graph"), "decoder_joint-model.onnx": []byte("graph"), "config.json": []byte(`{"model_type":"nemo-conformer-tdt"}`)}
-	i := speechInspector(t, map[string]map[string][]byte{"someone/talker": graphs, "someone/listener": graphs, "someone/export": export, "someone/both": graphs})
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	if f, err := zw.Create("model/data.pkl"); err != nil {
+		t.Fatal(err)
+	} else if _, err := f.Write([]byte{0x80, 0x02, '}', '.'}); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	weights := map[string][]byte{"model.pt": buf.Bytes()}
+	st := map[string][]byte{"model.safetensors": safetensors(tensor{"w", "F16", []uint64{4, 4}}), "config.json": []byte(`{}`)}
+	i := speechInspector(t, map[string]map[string][]byte{"someone/talker": weights, "someone/listener": st, "someone/both": weights})
 	serves := func(rt runtimes.Runtime, d *v1.Descriptor) bool {
 		return slices.ContainsFunc(runtimes.Kinds(rt), func(k v1.ModelKind) bool { return slices.Contains(speechKinds(d), k) })
 	}
@@ -74,7 +85,6 @@ func TestSpeechAndTranscriptionAreFiledApart(t *testing.T) {
 	}{
 		{"someone/talker", "text-to-speech", nil, []v1.ModelKind{speaks}},
 		{"someone/listener", "automatic-speech-recognition", nil, []v1.ModelKind{hears}},
-		{"someone/export", "", nil, []v1.ModelKind{hears}},
 		{"someone/both", "text-to-speech", []string{"automatic-speech-recognition"}, []v1.ModelKind{speaks, hears}},
 	} {
 		src, model, err := i.Resolve(ctx, "hf", c.repo, "")
@@ -94,8 +104,8 @@ func TestSpeechAndTranscriptionAreFiledApart(t *testing.T) {
 			t.Fatalf("%s is %v, want %v", c.repo, got, c.want)
 		}
 		talks, listens := slices.Contains(c.want, speaks), slices.Contains(c.want, hears)
-		if serves(runtimes.Hear{}, d) != listens || serves(runtimes.VLLMOmni{}, d) != talks || !serves(runtimes.AudioCpp{}, d) || serves(runtimes.LlamaCpp{}, d) {
-			t.Fatalf("%s: the transcriber %v, a speech runtime %v, one that does both %v, a language runtime %v", c.repo, serves(runtimes.Hear{}, d), serves(runtimes.VLLMOmni{}, d), serves(runtimes.AudioCpp{}, d), serves(runtimes.LlamaCpp{}, d))
+		if serves(runtimes.VLLM{}, d) != listens || serves(runtimes.VLLMOmni{}, d) != talks || !serves(runtimes.AudioCpp{}, d) || serves(runtimes.LlamaCpp{}, d) {
+			t.Fatalf("%s: vllm %v, vllm-omni %v, audiocpp %v, llamacpp %v", c.repo, serves(runtimes.VLLM{}, d), serves(runtimes.VLLMOmni{}, d), serves(runtimes.AudioCpp{}, d), serves(runtimes.LlamaCpp{}, d))
 		}
 	}
 }

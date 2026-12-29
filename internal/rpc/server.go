@@ -157,7 +157,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	}
 	mux.Handle(nebuv1connect.NewChatServiceHandler(services.NewChatService(d.Chats, d.Guard, videos, traces), opts))
 	mux.Handle(nebuv1connect.NewMorpheusServiceHandler(services.NewMorpheusService(d.Morpheus, d.Guard), opts))
-	mux.Handle(nebuv1connect.NewVoiceServiceHandler(services.NewVoiceService(d.Voices, d.Gateway, d.Guard), opts))
+	mux.Handle(nebuv1connect.NewVoiceServiceHandler(services.NewVoiceService(d.Voices, d.Gateway, d.Guard, services.SpeechCapability(d.Store, d.Installs, d.Runtimes, d.Custom)), opts))
 	reflector := grpcreflect.NewStaticReflector(
 		nebuv1connect.HostServiceName,
 		nebuv1connect.SettingsServiceName,

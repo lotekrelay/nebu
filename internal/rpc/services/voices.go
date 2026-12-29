@@ -3,14 +3,20 @@ package services
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"connectrpc.com/connect"
 	"github.com/lotekrelay/nebu/internal/auth"
 	"github.com/lotekrelay/nebu/internal/chats"
+	"github.com/lotekrelay/nebu/internal/custom"
 	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/installs"
 	"github.com/lotekrelay/nebu/internal/voices"
+	"github.com/lotekrelay/nebu/pkg/descriptor"
 	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"github.com/lotekrelay/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/pkg/store"
 )
 
 var _ nebuv1connect.VoiceServiceHandler = (*VoiceService)(nil)
@@ -24,15 +30,57 @@ type SpeechRoutes interface {
 	DefaultTranscriptionRoute() string
 }
 
-// Serves each account's voices and the ones shared with everyone
-type VoiceService struct {
-	voices *voices.Manager
-	routes SpeechRoutes
-	guard  *auth.Guard
+// Optional probe reporting whether this daemon holds a speech model or speech-enabled runtime,
+// even when no speech route is currently running.
+type SpeechAvailability func(ctx context.Context) bool
+
+// SpeechCapability reports whether the host holds a stored speech model, an installed speech-capable
+// runtime, or a valid custom runtime with speech enabled.
+func SpeechCapability(st *store.Store, inst *installs.Manager, rts *runtimes.Registry, cust *custom.Manager) SpeechAvailability {
+	return func(ctx context.Context) bool {
+		if st != nil {
+			if list, err := st.ListManifests(); err == nil {
+				for _, m := range list {
+					if slices.Contains(descriptor.Kinds(m.GetDescriptor_()), v1.ModelKind_MODEL_KIND_SPEECH) {
+						return true
+					}
+				}
+			}
+		}
+		if cust != nil {
+			for _, cr := range cust.List() {
+				if cr.GetValid() && cr.GetSpec().GetSpeech().GetEnabled() {
+					return true
+				}
+			}
+		}
+		if inst != nil && rts != nil {
+			if list, err := inst.List(ctx, ""); err == nil {
+				for _, in := range list {
+					if rt, err := rts.Get(in.GetRuntimeId()); err == nil && slices.Contains(runtimes.Kinds(rt), v1.ModelKind_MODEL_KIND_SPEECH) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
 }
 
-func NewVoiceService(m *voices.Manager, routes SpeechRoutes, guard *auth.Guard) *VoiceService {
-	return &VoiceService{voices: m, routes: routes, guard: guard}
+// Serves each account's voices and the ones shared with everyone
+type VoiceService struct {
+	voices    *voices.Manager
+	routes    SpeechRoutes
+	guard     *auth.Guard
+	available SpeechAvailability
+}
+
+func NewVoiceService(m *voices.Manager, routes SpeechRoutes, guard *auth.Guard, available ...SpeechAvailability) *VoiceService {
+	var fn SpeechAvailability
+	if len(available) > 0 {
+		fn = available[0]
+	}
+	return &VoiceService{voices: m, routes: routes, guard: guard, available: fn}
 }
 
 // The account behind the request's credential, and whether it may share voices with every account
@@ -91,7 +139,7 @@ func (s *VoiceService) TranscribeSample(ctx context.Context, req *connect.Reques
 	return reply(&v1.TranscribeSampleResponse{Text: text, Sample: sample, Model: model}, err)
 }
 
-func (s *VoiceService) ListSpeechRoutes(context.Context, *connect.Request[v1.ListSpeechRoutesRequest]) (*connect.Response[v1.ListSpeechRoutesResponse], error) {
+func (s *VoiceService) ListSpeechRoutes(ctx context.Context, _ *connect.Request[v1.ListSpeechRoutesRequest]) (*connect.Response[v1.ListSpeechRoutesResponse], error) {
 	out := &v1.ListSpeechRoutesResponse{}
 	if s.routes != nil {
 		out.Speech, out.Transcribers = s.routes.SpeechRoutes(), s.routes.Transcribers()
@@ -100,5 +148,6 @@ func (s *VoiceService) ListSpeechRoutes(context.Context, *connect.Request[v1.Lis
 	if s.voices != nil && s.voices.Defaults != nil {
 		out.DefaultVoice = s.voices.Defaults().GetVoice()
 	}
+	out.Available = len(out.Speech) > 0 || out.DefaultSpeech != "" || (s.available != nil && s.available(ctx))
 	return reply(out, nil)
 }

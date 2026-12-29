@@ -16,29 +16,6 @@ message Logging {
   string file = 3;
 }
 
-// Weekly transfer-limit window.
-message TransferWindow {
-  // Days or ranges, such as mon-fri or sat,sun. Empty means every day.
-  string days = 1;
-  // Local times as HH:MM. A start after the end crosses midnight.
-  string from = 2;
-  string to = 3;
-  // Bytes per second inside the window, 0 for no limit
-  uint64 max_bytes_per_second = 4;
-  // Pause downloads during this window.
-  bool pause = 5;
-}
-
-// Download tuning
-message Transfer {
-  uint32 workers = 1;
-  uint64 chunk_bytes = 2;
-  uint32 retries = 3;
-  uint64 max_bytes_per_second = 4;
-  // Use the first matching window, otherwise max_bytes_per_second.
-  repeated TransferWindow windows = 5;
-}
-
 // Store limits
 message Store {
   // Blob storage limit in bytes. Evict unused models before downloads. Zero disables the limit.
@@ -281,7 +258,8 @@ message CustomConfig {
 
 // Daemon and client configuration
 message Config {
-  reserved 5, 14;
+  reserved 5, 11, 14;
+  reserved "transfer";
   string listen = 1;
   string addr = 2;
   string data_dir = 3;
@@ -291,7 +269,6 @@ message Config {
   repeated uint32 contexts = 8;
   uint64 min_free_bytes = 9;
   string store_dir = 10;
-  Transfer transfer = 11;
   Gateway gateway = 12;
   Auth auth = 13;
   Builds builds = 15;

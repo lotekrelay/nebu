@@ -10,7 +10,7 @@
 	import { NeoSkeletonText } from '#lib/neo/skeletons/index.js';
 	import { listModels, transcribeAudio, type ModelEntry } from '#lib/api/gateway.js';
 	import { ListQuery } from '#lib/api/list.svelte.js';
-	import { reason, rpc } from '#lib/api/transport.js';
+	import { isCancel, reason, rpc } from '#lib/api/transport.js';
 	import { session as account } from '#lib/auth/session.svelte.js';
 	import { num, pct } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
@@ -39,8 +39,9 @@
 	import Toolbar from '#lib/ui/layout/Toolbar.svelte';
 	import { byDay, ChatSession, chooseFiles, hasGhostMemory, modelMode, modelOptions, serializeChatSettings, takesAudio, takesImages, takesReferences, voiceOnly, type PendingCall } from '#lib/pages/chat/chat.svelte.js';
 	import { Call, phaseLabel } from '#lib/pages/chat/talk.svelte.js';
-	import { canRecord, clock, kindOf, Recorder, sendable, toWav, transcribes, typeOf, voice, type FileKind } from '#lib/pages/chat/voice.svelte.js';
-	import { canListen } from '#lib/audio/pcm.js';
+	import { canRecord, clock, kindOf, Recorder, sendable, toWav, typeOf, voice, type FileKind } from '#lib/pages/chat/voice.svelte.js';
+	import { canListen, decode } from '#lib/audio/pcm.js';
+	import { formatLoadProgress, tinyasr, TINYASR_SAMPLE_RATE } from '#lib/audio/tinyasr.js';
 	import SettingsPanel from '#lib/pages/chat/SettingsPanel.svelte';
 	import Effort from '#lib/pages/chat/Effort.svelte';
 	import { reasoningRequest } from '#lib/pages/chat/effort.svelte.js';
@@ -81,6 +82,7 @@
 	let calling = $state(false);
 	let callModel = $state('');
 	let hearing = $state(false);
+	let hearingNote = $state('');
 	let models = $state<ModelEntry[]>([]);
 	// The chosen model as the gateway lists it, with its modalities, defaults, and reasoning effort levels
 	const current: ModelEntry | undefined = $derived(models.find((m) => m.id === session.model));
@@ -265,13 +267,19 @@
 	const taken = $derived((['image', 'video', 'audio'] as const).filter((k) => reads[k]).map((k) => kindWords[k]));
 	const attach = $derived(taken.length > 0);
 	const attachLabel = $derived(`${media ? 'Attach reference' : 'Attach'} ${taken.length > 1 ? `${taken.slice(0, -1).join(', ')} or ${taken[taken.length - 1]}` : (taken[0] ?? '')}`);
-	const transcriber = $derived.by(() => {
-		if (voice.effectiveListen) return voice.effectiveListen;
-		const able = models.filter(transcribes);
-		return (able.find((m) => m.id === voice.listen) ?? able.find((m) => m.id === voice.defaults.transcription) ?? able[0])?.id ?? '';
-	});
-	const mic = $derived(session.model === '' ? '' : !media && reads.audio ? 'attach' : transcriber ? 'transcribe' : '');
-	const micLabel = $derived(!canRecord ? 'Microphone access requires HTTPS or localhost' : recorder.on ? 'Stop recording' : mic === 'attach' ? 'Record a voice message' : `Dictate, transcribed by ${transcriber}`);
+	const serverTranscriber = $derived(voice.usingBrowserListen ? '' : voice.effectiveListen);
+	const mic = $derived(session.model === '' ? '' : !media && reads.audio ? 'attach' : 'transcribe');
+	const micLabel = $derived(
+		!canRecord
+			? 'Microphone access requires HTTPS or localhost'
+			: recorder.on
+				? 'Stop recording'
+				: mic === 'attach'
+					? 'Record a voice message'
+					: serverTranscriber
+						? `Dictate, transcribed by ${serverTranscriber}`
+						: 'Dictate'
+	);
 	const unread = $derived(attachments.filter((f) => !reads[kindOf(f) ?? 'image']));
 	const note = $derived.by(() => {
 		if (unread.length) return `${session.model} does not support ${[...new Set(unread.map((f) => kindWords[kindOf(f) ?? 'image']))].join(' or ')} input. Remove ${unread.length === 1 ? 'the attachment' : 'the attachments'} or choose a model that supports it.`;
@@ -286,12 +294,11 @@
 	const canSend = $derived((text.trim() !== '' || (!media && attachments.length > 0)) && unread.length === 0 && !recorder.on && !hearing && session.model !== '' && !session.busy && !session.opening);
 	const isRealtime = $derived(current?.capabilities.includes('realtime') ?? false);
 	// What a call still lacks, empty once the model can be talked with: realtime models speak and hear on their own,
-	// while standard chat models need a speech route and either a transcriber or native audio input
+	// while standard chat models need a speech route (transcription runs locally in the browser with tinyasr)
 	const callNeeds = $derived.by(() => {
 		if (!canListen) return 'Microphone access requires HTTPS or localhost';
 		if (isRealtime) return '';
 		if (!voice.effectiveSpeech) return 'Start a speech model to make a call';
-		if (!transcriber && !reads.audio) return 'Start a transcription model to make a call';
 		return '';
 	});
 	const callLabel = $derived(call.on ? 'Hang up' : callNeeds || `Talk with ${session.model}`);
@@ -413,7 +420,9 @@
 					model: session.model,
 					voice: speakRoute ? voice.spokenFor(speakRoute) : '',
 					speak: speakRoute,
-					listen: transcriber,
+					listen: serverTranscriber,
+					browserListen: !isRealtime && !serverTranscriber,
+					language: voice.listenLang,
 					instructions: system ? `${system}\n\n${spokenHint}` : '',
 					history: session.turns.filter((t) => (t.role === 'user' || t.role === 'assistant') && t.text !== '').map((t) => ({ role: t.role as 'user' | 'assistant', text: t.text })),
 					ghost: session.ghost || undefined
@@ -440,7 +449,7 @@
 			);
 		} catch (err) {
 			callModel = '';
-			toast.error('The call failed to start', reason(err));
+			if (!isCancel(err)) toast.error('The call failed to start', reason(err));
 		} finally {
 			calling = false;
 		}
@@ -521,6 +530,11 @@
 	async function record() {
 		if (!canRecord) return void toast.error('Microphone unavailable', 'Microphone access requires HTTPS or localhost');
 		if (recorder.on) return recorder.stop();
+		const into = mic;
+		const useLocal = into === 'transcribe' && !serverTranscriber;
+		if (useLocal) {
+			void tinyasr.preload({ language: voice.listenLang, ghost: session.ghost }).catch(() => undefined);
+		}
 		let clip: Blob | undefined;
 		try {
 			clip = await recorder.record();
@@ -530,22 +544,35 @@
 		}
 		if (!clip) return;
 		const seconds = recorder.seconds;
-		const into = mic;
 		hearing = true;
+		hearingNote = '';
 		try {
-			const wav = await toWav(clip);
-			if (into === 'transcribe' && transcriber) {
-				const { text: heard, trace } = await transcribeAudio(transcriber, wav, 'recording.wav', undefined, '', session.ghost);
-				if (trace) session.addExtraTrace(trace);
+			if (into === 'transcribe') {
+				let heard = '';
+				if (serverTranscriber) {
+					const wav = await toWav(clip);
+					const res = await transcribeAudio(serverTranscriber, wav, 'recording.wav', undefined, '', session.ghost);
+					if (res.trace) session.addExtraTrace(res.trace);
+					heard = res.text;
+				} else {
+					const pcm = await decode(clip, TINYASR_SAMPLE_RATE);
+					heard = await tinyasr.transcribePcm(pcm, {
+						language: voice.listenLang,
+						ghost: session.ghost,
+						onProgress: (p) => (hearingNote = formatLoadProgress(p))
+					});
+				}
 				if (heard) text = text.trim() ? `${text.trimEnd()} ${heard}` : heard;
 				else toast.info('No speech was detected in the recording');
 			} else {
+				const wav = await toWav(clip);
 				attachments = [...attachments, new File([wav], `Recording ${clock(seconds)}.wav`, { type: 'audio/wav' })];
 			}
 		} catch (err) {
-			toast.error(into === 'transcribe' ? 'Transcription failed' : 'Recording failed', reason(err));
+			if (!isCancel(err)) toast.error(into === 'transcribe' ? 'Transcription failed' : 'Recording failed', reason(err));
 		} finally {
 			hearing = false;
+			hearingNote = '';
 			focusBox();
 		}
 	}
@@ -882,13 +909,27 @@
 		{#if call.on}
 			<div class="rec" role="status">
 				<span class="ring" class:theirs={call.phase === 'speaking'} style:--level={call.muted && call.phase !== 'speaking' ? 0 : call.level} aria-hidden="true"></span>
-				<span>{phaseLabel[call.phase]}</span>
-				<span class="num">{clock(call.seconds)}</span>
-				<span class="secondary">{call.phase === 'speaking' ? 'Speak to interrupt' : call.muted ? 'The microphone is off' : `${assistantName} is listening`}</span>
+				<span>{call.loadingNote || phaseLabel[call.phase]}</span>
+				{#if !call.loadingNote}<span class="num">{clock(call.seconds)}</span>{/if}
+				<span class="secondary">
+					{#if call.loadingNote}
+						Cached in this browser after first download
+					{:else if call.liveTranscript}
+						{call.liveTranscript}
+					{:else if call.phase === 'speaking'}
+						Speak to interrupt
+					{:else if call.muted}
+						The microphone is off
+					{:else}
+						{assistantName} is listening
+					{/if}
+				</span>
 				<span class="recacts">
-					<NeoButton text aria-pressed={call.muted} onclick={() => (call.muted = !call.muted)}>
-						{#snippet icon()}{#if call.muted}<MicrophoneSlashIcon size={16} />{:else}<MicrophoneIcon size={16} />{/if}{/snippet}{call.muted ? 'Unmute' : 'Mute'}
-					</NeoButton>
+					{#if !call.loadingNote}
+						<NeoButton text aria-pressed={call.muted} onclick={() => (call.muted = !call.muted)}>
+							{#snippet icon()}{#if call.muted}<MicrophoneSlashIcon size={16} />{:else}<MicrophoneIcon size={16} />{/if}{/snippet}{call.muted ? 'Unmute' : 'Mute'}
+						</NeoButton>
+					{/if}
 					<NeoButton text color="error" onclick={() => call.end()}>{#snippet icon()}<PhoneDisconnectIcon size={16} weight="fill" />{/snippet}Hang up</NeoButton>
 				</span>
 			</div>
@@ -905,7 +946,7 @@
 						<NeoButton text color="error" onclick={() => recorder.stop()}>{#snippet icon()}<StopIcon size={16} weight="fill" />{/snippet}Stop</NeoButton>
 					</span>
 				{:else}
-					<span>{mic === 'transcribe' ? 'Transcribing' : 'Processing audio'}</span>
+					<span>{hearingNote || (mic === 'transcribe' ? 'Transcribing' : 'Processing audio')}</span>
 				{/if}
 			</div>
 		{/if}

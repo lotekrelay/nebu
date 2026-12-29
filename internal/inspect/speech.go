@@ -49,7 +49,7 @@ func (i *Inspector) bare(g *formats.Group) bool {
 	if i.Formats != nil {
 		return formats.IsOpaque(i.Formats.Get(g.FormatID))
 	}
-	return g.FormatID == "diffusion" || g.FormatID == "onnx"
+	return g.FormatID == "diffusion"
 }
 
 // Paths a runtime names, a directory by its closing slash.
@@ -216,11 +216,9 @@ func (i *Inspector) checkpointOf(ctx context.Context, src sources.Source, model 
 			}
 		}
 		if filed && silent && len(level) > 0 {
-			// The model is the largest of the weights, and of the graphs only where a directory holds nothing else:
-			// a model published as torch checkpoints keeps graphs beside them for the parts it runs through ONNX
 			largest := level[0]
 			for _, cg := range level[1:] {
-				if graphs, was := cg.FormatID == "onnx", largest.FormatID == "onnx"; was && !graphs || was == graphs && weightBytes(cg) > weightBytes(largest) {
+				if weightBytes(cg) > weightBytes(largest) {
 					largest = cg
 				}
 			}

@@ -13,16 +13,13 @@ import (
 	"github.com/lotekrelay/nebu/pkg/logger"
 	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"github.com/lotekrelay/nebu/pkg/redact"
-	"github.com/lotekrelay/nebu/pkg/transfer"
 	"google.golang.org/protobuf/proto"
 )
 
 // What a config file gives the settings the web UI leaves unset, sign in left out while authentication is off
 func settingsBase(cfg *v1.Config) (*v1.Settings, error) {
-	tr := cfg.GetTransfer()
 	base := &v1.Settings{
 		LogLevel:      logger.LevelName(logger.ParseLevel(cfg.GetLogging().GetLevel())),
-		Downloads:     &v1.Downloads{Connections: max(tr.GetWorkers(), 1), Retries: max(tr.GetRetries(), 1), MaxBytesPerSecond: tr.GetMaxBytesPerSecond(), Windows: tr.GetWindows()},
 		Storage:       &v1.DiskLimits{MaxBytes: cfg.GetStore().GetMaxBytes(), MinFreeBytes: cfg.GetMinFreeBytes()},
 		Notifications: &v1.Notifications{Webhooks: fileWebhooks(cfg.GetNotify().GetWebhooks())},
 	}
@@ -59,17 +56,12 @@ func fileWebhooks(urls []string) []*v1.Webhook {
 
 // The parts of the settings in force that must parse before any of them takes hold
 type settingsPlan struct {
-	schedule *transfer.Schedule
-	proxies  auth.Proxies
+	proxies auth.Proxies
 }
 
 func planSettings(s *v1.Settings) (settingsPlan, error) {
 	var plan settingsPlan
 	var err error
-	d := s.GetDownloads()
-	if plan.schedule, err = transfer.NewSchedule(d.GetMaxBytesPerSecond(), d.GetWindows()); err != nil {
-		return plan, fmt.Errorf("download windows: %w", err)
-	}
 	if plan.proxies, err = auth.ParseProxies(s.GetSignIn().GetTrustedProxies()); err != nil {
 		return plan, err
 	}
@@ -85,15 +77,13 @@ func (d *Daemon) checkSettings(s *v1.Settings) error {
 	return err
 }
 
-// Puts the settings in force into the logger, the downloader, the store, the notifier and the sessions
+// Puts the settings in force into the logger, the store, the notifier and the sessions
 func (d *Daemon) applySettings(s *v1.Settings) error {
 	plan, err := planSettings(s)
 	if err != nil {
 		return err
 	}
 	d.LogLevel.Set(logger.ParseLevel(s.GetLogLevel()))
-	dl := s.GetDownloads()
-	d.Puller.Fetcher.Tune(int(dl.GetConnections()), int(dl.GetRetries()), plan.schedule)
 	d.Store.MaxBytes.Store(s.GetStorage().GetMaxBytes())
 	d.Puller.MinFree.Store(s.GetStorage().GetMinFreeBytes())
 	d.Doctor.MinFree.Store(s.GetStorage().GetMinFreeBytes())

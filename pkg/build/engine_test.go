@@ -129,7 +129,7 @@ func TestEngineBuildsFromArchiveWithPatches(t *testing.T) {
 	srv, downloads := server(t)
 	rc := engineRecipe(srv.URL)
 	root := t.TempDir()
-	e := &Engine{Root: root, Jobs: 3, Sources: githubRegistry(t, srv.URL), Fetcher: transfer.New(0, 0, 0, slog.Default())}
+	e := &Engine{Root: root, Jobs: 3, Sources: githubRegistry(t, srv.URL), Fetcher: transfer.New(slog.Default())}
 	host := &v1.HostProfile{Os: "linux", Arch: "amd64", Facts: map[string]string{}}
 	sel, err := Select(rc, host, Options{SkipPatches: []string{"optional"}})
 	if err != nil {
@@ -223,7 +223,7 @@ func TestEngineFailsOnStepAndMissingOutput(t *testing.T) {
 		outputs: []string{"bin"},
 		binary:  "bin",
 	}
-	e := &Engine{Root: t.TempDir(), Fetcher: transfer.New(0, 0, 0, slog.Default())}
+	e := &Engine{Root: t.TempDir(), Fetcher: transfer.New(slog.Default())}
 	// An archive needs a ref, and takes the one given
 	sel, _ := Select(rc, &v1.HostProfile{Facts: map[string]string{}}, Options{})
 	if err := e.Resolve(context.Background(), sel, sel.Build()); err == nil {
@@ -265,7 +265,7 @@ func TestEngineNoSourceAndPatchURLMissing(t *testing.T) {
 		},
 		binary: "v/tool",
 	}
-	e := &Engine{Root: t.TempDir(), Fetcher: transfer.New(0, 0, 0, slog.Default())}
+	e := &Engine{Root: t.TempDir(), Fetcher: transfer.New(slog.Default())}
 	sel, _ := Select(rc, &v1.HostProfile{Facts: map[string]string{}}, Options{})
 	b := sel.Build()
 	if err := e.Resolve(context.Background(), sel, b); err != nil {

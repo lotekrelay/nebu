@@ -3,8 +3,10 @@
 	import { Code } from '@connectrpc/connect';
 	import { onDestroy, untrack } from 'svelte';
 	import { NeoButton } from '#lib/neo/buttons/index.js';
-	import { isCode, reason, rpc } from '#lib/api/transport.js';
-	import { canRecord, clock, Recorder, toWav } from '#lib/pages/chat/voice.svelte.js';
+	import { isCancel, isCode, reason, rpc } from '#lib/api/transport.js';
+	import { decode } from '#lib/audio/pcm.js';
+	import { formatLoadProgress, tinyasr, TINYASR_SAMPLE_RATE } from '#lib/audio/tinyasr.js';
+	import { canRecord, clock, Recorder, toWav, voice as voiceState } from '#lib/pages/chat/voice.svelte.js';
 	import ParamsForm from '#lib/pages/serve/ParamsForm.svelte';
 	import { keepSettings, languageOptions, ownOptions, routeOptions, speedSetting } from '#lib/pages/voices/voices.js';
 	import { VoiceKind, VoiceSchema, type SpeechRoute, type Voice } from '#lib/proto/nebu/v1/voice_pb.js';
@@ -30,10 +32,9 @@
 		open = $bindable(false),
 		voice,
 		routes,
-		transcribes,
 		canShare,
 		onsaved
-	}: { open?: boolean; voice?: Voice; routes: SpeechRoute[]; transcribes: boolean; canShare: boolean; onsaved: () => void } = $props();
+	}: { open?: boolean; voice?: Voice; routes: SpeechRoute[]; canShare: boolean; onsaved: () => void } = $props();
 
 	type Way = 'clone' | 'design' | 'preset';
 
@@ -71,8 +72,10 @@
 	let kept = $state(0);
 	let transcript = $state('');
 	let reading = $state(false);
+	let readingNote = $state('');
 	let unheard = $state('');
 	let picker = $state<HTMLInputElement>();
+	let transcribeAbort: AbortController | undefined;
 
 	// The design of a voice and the take made of it
 	let words = $state('');
@@ -133,6 +136,7 @@
 	}
 
 	onDestroy(() => {
+		transcribeAbort?.abort();
 		recorder.cancel();
 		free(clipUrl);
 		free(takeUrl);
@@ -140,6 +144,8 @@
 	});
 
 	function reset() {
+		transcribeAbort?.abort();
+		transcribeAbort = undefined;
 		recorder.cancel();
 		free(clipUrl);
 		free(takeUrl);
@@ -159,7 +165,7 @@
 		shared = v?.shared ?? false;
 		params = { ...(v?.params ?? {}) };
 		speed = v?.speed || undefined;
-		unheard = words = '';
+		unheard = readingNote = words = '';
 		line = firstLine;
 		clip = take = undefined;
 		clipUrl = takeUrl = trial = '';
@@ -216,9 +222,13 @@
 		return URL.createObjectURL(new Blob([new Uint8Array(wav)], { type: 'audio/wav' }));
 	}
 
-	// Takes a recording: a WAV file as it is and anything else decoded here, then transcribed and measured by the daemon
+	// Takes a recording: keeps WAV or decodes to WAV in the browser, measures its length, and transcribes it
 	async function use(recording: Blob) {
+		transcribeAbort?.abort();
+		const abort = new AbortController();
+		transcribeAbort = abort;
 		reading = true;
+		readingNote = '';
 		unheard = '';
 		try {
 			const raw = new Uint8Array(await recording.arrayBuffer());
@@ -227,23 +237,48 @@
 			free(clipUrl);
 			clip = wav;
 			clipUrl = urlOf(wav);
-			kept = 0;
-			try {
-				const res = await rpc.voices.transcribeSample({ sample: wav, language: language.trim() });
-				kept = res.sample?.seconds ?? 0;
-				if (!transcript.trim()) transcript = res.text;
-			} catch (err) {
-				// With nothing running that transcribes, the words are typed
-				if (!isCode(err, Code.Unavailable)) throw err;
-				unheard = reason(err);
+			const pcm16k = await decode(new Blob([wav], { type: 'audio/wav' }), TINYASR_SAMPLE_RATE);
+			if (abort.signal.aborted) return;
+			kept = pcm16k.length / TINYASR_SAMPLE_RATE;
+			if (!transcript.trim()) {
+				const lang = language.trim() || voiceState.listenLang;
+				let serverTried = false;
+				if (!voiceState.usingBrowserListen) {
+					serverTried = true;
+					try {
+						const res = await rpc.voices.transcribeSample({ sample: wav, language: language.trim() }, { signal: abort.signal });
+						if (res.sample?.seconds) kept = res.sample.seconds;
+						if (!transcript.trim()) transcript = res.text;
+						return;
+					} catch (err) {
+						if (isCancel(err)) return;
+						if (!isCode(err, Code.Unavailable)) throw err;
+					}
+				}
+				try {
+					const heard = await tinyasr.transcribePcm(pcm16k, {
+						language: lang,
+						signal: abort.signal,
+						onProgress: (p) => (readingNote = formatLoadProgress(p))
+					});
+					if (!abort.signal.aborted && !transcript.trim()) transcript = heard;
+				} catch (err) {
+					if (isCancel(err)) return;
+					unheard = serverTried ? `Automatic transcription unavailable: ${reason(err)}` : reason(err);
+				}
 			}
 		} catch (err) {
+			if (isCancel(err)) return;
 			free(clipUrl);
 			clip = undefined;
 			clipUrl = '';
 			toast.error('Cannot use this recording as a voice sample', reason(err));
 		} finally {
-			reading = false;
+			if (transcribeAbort === abort) {
+				transcribeAbort = undefined;
+				reading = false;
+				readingNote = '';
+			}
 		}
 	}
 
@@ -380,7 +415,7 @@
 		{#if clip}
 			<audio controls src={clipUrl}></audio>
 			{#if kept > 0}<p class="secondary">{kept.toFixed(1)} seconds.</p>{/if}
-			<Textarea bind:value={transcript} label="Transcript" info="Sent with the reference clip to models that use transcripts" message={unheard ? unheard : transcribes ? 'Automatically transcribed' : undefined} rows={2} maxRows={6} max={4000} />
+			<Textarea bind:value={transcript} label="Transcript" info="Sent with the reference clip to models that use transcripts" message={readingNote || unheard || 'Automatically transcribed'} rows={2} maxRows={6} max={4000} />
 		{/if}
 		{@render routeField('For', 'any running model')}
 	{:else if kind === 'design'}

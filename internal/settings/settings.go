@@ -52,7 +52,7 @@ type Manager struct {
 }
 
 // The sections a stored setting replaces whole when set
-var sections = []string{"downloads", "storage", "notifications", "sign_in"}
+var sections = []string{"storage", "notifications", "sign_in"}
 
 // The stored settings with the config file's value in every section and level left unset
 func merge(stored, base *v1.Settings) *v1.Settings {
@@ -407,9 +407,6 @@ func tidySections(next *v1.Settings) error {
 	}
 	if s := next.GetSignIn(); s != nil {
 		s.TrustedProxies = trimmed(s.GetTrustedProxies())
-	}
-	for _, w := range next.GetDownloads().GetWindows() {
-		w.Days, w.From, w.To = strings.TrimSpace(w.GetDays()), strings.TrimSpace(w.GetFrom()), strings.TrimSpace(w.GetTo())
 	}
 	if v := next.GetVoice(); v != nil {
 		v.SpeechModel, v.TranscriptionModel, v.Voice = strings.TrimSpace(v.GetSpeechModel()), strings.TrimSpace(v.GetTranscriptionModel()), strings.TrimSpace(v.GetVoice())

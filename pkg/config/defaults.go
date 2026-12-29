@@ -17,7 +17,6 @@ func defaults(dataDir, cacheDir string) *v1.Config {
 		Logging:      &v1.Logging{Level: "info", Format: "text"},
 		Contexts:     []uint32{8192, 32768, 131072},
 		MinFreeBytes: 50 << 30,
-		Transfer:     &v1.Transfer{Workers: 8, ChunkBytes: 32 << 20, Retries: 5},
 		Gateway: &v1.Gateway{
 			DrainTimeoutMs: 30000,
 			Policy:         &v1.Policy{UpstreamTimeoutMs: 600000},

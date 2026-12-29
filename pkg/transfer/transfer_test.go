@@ -55,13 +55,12 @@ func digestOf(data []byte) string {
 }
 
 func fetcher(chunk int64) *Fetcher {
-	return &Fetcher{Workers: 3, Chunk: chunk, Retries: 3, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return &Fetcher{MaxWorkers: 3, Chunk: chunk, Retries: 3, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
-func TestNewClampsAndLimits(t *testing.T) {
-	f := New(0, 1, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	f.Schedule = &Schedule{base: 1 << 20}
-	if f.Workers != 1 || f.Chunk != 1<<16 || f.Retries != 1 || f.Schedule.base != 1<<20 {
+func TestNewDefaults(t *testing.T) {
+	f := New(nil)
+	if f.Log == nil || f.retries() != defaultRetries {
 		t.Fatalf("defaults %+v", f)
 	}
 }
@@ -163,13 +162,18 @@ func TestStateRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(data, &back); err != nil || back.Size != 10 || !back.Done[2] {
 		t.Fatalf("state %+v %v", back, err)
 	}
-	loaded, _ := fetcher(4).loadState(partial, 10)
+	loaded, _ := fetcher(4).loadState(partial, 10, 4)
 	if !loaded.Done[0] || loaded.Done[1] {
 		t.Fatal("state not reused")
 	}
-	fresh, _ := fetcher(5).loadState(partial, 10)
+	fresh, _ := fetcher(5).loadState(partial, 10, 5)
 	if fresh.Done[0] {
 		t.Fatal("chunk size change should reset state")
+	}
+	// Automatic mode (Chunk == 0) preserves the partial's chunk layout across resumes.
+	auto, _ := New(slog.New(slog.NewTextHandler(io.Discard, nil))).loadState(partial, 10, 8)
+	if auto.Chunk != 4 || !auto.Done[0] || auto.Done[1] || !auto.Done[2] {
+		t.Fatalf("auto resume should preserve saved chunk layout: %+v", auto)
 	}
 }
 

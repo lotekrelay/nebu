@@ -235,11 +235,7 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 	}
 	blobStore.MaxBytes.Store(cfg.GetStore().GetMaxBytes())
 	d.Store = blobStore
-	tr := cfg.GetTransfer()
-	fetcher := transfer.New(int(tr.GetWorkers()), int64(tr.GetChunkBytes()), int(tr.GetRetries()), log)
-	if fetcher.Schedule, err = transfer.NewSchedule(tr.GetMaxBytesPerSecond(), tr.GetWindows()); err != nil {
-		return nil, fmt.Errorf("transfer windows: %w", err)
-	}
+	fetcher := transfer.New(log)
 	if d.DB, err = db.Open(filepath.Join(cfg.GetDataDir(), "nebu.db")); err != nil {
 		return nil, err
 	}

@@ -310,7 +310,7 @@ func testPuller(t *testing.T, ctx context.Context, srcs []*v1.Source) *Puller {
 	return &Puller{
 		Inspector: inspector,
 		Store:     blobs,
-		Fetcher:   &transfer.Fetcher{Workers: 1, Chunk: testChunk, Retries: 1, Log: log},
+		Fetcher:   &transfer.Fetcher{MaxWorkers: 1, Chunk: testChunk, Retries: 1, Log: log},
 		Tasks:     tasks.New(ctx, log, database, bus),
 		Events:    bus,
 	}

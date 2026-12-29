@@ -27,6 +27,7 @@ import (
 	"github.com/lotekrelay/nebu/pkg/metrics"
 	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"github.com/lotekrelay/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
 	"github.com/lotekrelay/nebu/pkg/sources"
 	"github.com/lotekrelay/nebu/pkg/telemetry"
@@ -303,6 +304,9 @@ func (x *exchange) pass(ctx context.Context, read *bool) bool {
 		if wf := x.route.GetStatus().GetInventory().GetCustom().GetWireFlavor(); wf != v1.ApiFlavor_API_FLAVOR_UNSPECIFIED && wf != v1.ApiFlavor_API_FLAVOR_OPAQUE {
 			x.upstream = wf
 			x.t.UpstreamApi = wf
+		} else if x.kind == chat.Speech && slices.Contains(g.capabilities(x.route), runtimes.CapabilitySpeech) {
+			x.upstream = v1.ApiFlavor_API_FLAVOR_OPENAI
+			x.t.UpstreamApi = v1.ApiFlavor_API_FLAVOR_OPENAI
 		} else {
 			x.passthrough(ctx, nil)
 			return false

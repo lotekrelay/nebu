@@ -140,7 +140,7 @@ func newNode(t *testing.T, ctx context.Context, name string) *node {
 	puller := &pull.Puller{
 		Inspector: &inspect.Inspector{Sources: reg, Formats: fmts, Builder: &descriptor.Builder{Formats: fmts, Archs: families, Scale: precision.Bits{}}, Runtimes: rts, Host: m.Host, Cache: memo, Stored: blobs.ListManifests, Contexts: []uint32{4096}, Log: log},
 		Store:     blobs,
-		Fetcher:   transfer.New(2, 1<<16, 2, log),
+		Fetcher:   &transfer.Fetcher{MaxWorkers: 2, Chunk: 1 << 16, Retries: 2, Log: log},
 		Tasks:     tm,
 		Events:    bus,
 		Mesh:      mesh.Source{Mesh: m},

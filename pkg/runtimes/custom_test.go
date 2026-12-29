@@ -506,3 +506,120 @@ func TestCustomSpecRuntimeMetricsHealthPath(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomSpecRuntimeSpeechCapabilities(t *testing.T) {
+	instrFalse := false
+	anyVoiceFalse := false
+	spec := &v1.CustomRuntimeSpec{
+		Id:   "my-tts",
+		Name: "My TTS",
+		Launch: &v1.CustomLaunchSpec{
+			Command: "python3",
+			Args:    []string{"server.py", "--port", "{{.Port}}"},
+			Model:   v1.CustomModelMode_CUSTOM_MODEL_MODE_NONE,
+		},
+		Ports: []*v1.CustomPort{{Name: "http", Protocol: v1.CustomPortProtocol_CUSTOM_PORT_PROTOCOL_HTTP}},
+		Expose: []*v1.CustomExpose{{
+			Port:       "http",
+			ModelRoute: true,
+		}},
+		Speech: &v1.CustomSpeech{
+			Enabled:      true,
+			Reference:    true,
+			Transcript:   true,
+			Instructions: &instrFalse,
+			Language:     true,
+			Streams:      true,
+			AnyVoice:     &anyVoiceFalse,
+			SampleRate:   22050,
+			Formats:      []string{"wav", "pcm"},
+			Languages:    []string{"en", "es"},
+			Voices:       []*v1.ModelVoice{{Name: "narrator"}},
+			VoicesPath:   "/voices",
+			Wire:         WireLiftAll,
+		},
+	}
+	rt, err := NewCustomSpecRuntime(spec, "/custom/my-tts")
+	if err != nil {
+		t.Fatalf("NewCustomSpecRuntime: %v", err)
+	}
+	if rt.Kind() != v1.ModelKind_MODEL_KIND_SPEECH {
+		t.Fatalf("Kind() = %v, want SPEECH", rt.Kind())
+	}
+	if caps, chats := rt.Audio(nil, nil); !slices.Equal(caps, []string{CapabilitySpeech}) || chats {
+		t.Fatalf("Audio() = %v, chats=%v, want [speech], false", caps, chats)
+	}
+	inv, err := rt.Inventory(Launch{Name: "my-tts", Port: 18080}, nil)
+	if err != nil {
+		t.Fatalf("Inventory: %v", err)
+	}
+	if !slices.Equal(inv.GetModalities(), []string{ModalitySpeech}) {
+		t.Fatalf("Inventory modalities = %v, want [speech]", inv.GetModalities())
+	}
+	queries := PopulateAudioInventory(rt, nil, nil, nil, inv)
+	if len(queries) != 1 || queries[0].Path != "/voices" {
+		t.Fatalf("PopulateAudioInventory queries = %+v, want [/voices]", queries)
+	}
+	if ac := inv.GetAudio(); ac == nil || !slices.Equal(ac.GetCapabilities(), []string{CapabilitySpeech}) || ac.GetChats() {
+		t.Fatalf("inv.Audio = %+v", ac)
+	}
+	sp := inv.GetAudio().GetSpeech()
+	if sp == nil || !sp.GetReference() || !sp.GetTranscript() || sp.GetInstructions() || !sp.GetStreams() || sp.GetAnyVoice() || sp.GetSampleRate() != 22050 || !slices.Equal(sp.GetFormats(), []string{"wav", "pcm"}) || len(sp.GetVoices()) != 1 || sp.GetVoices()[0].GetLabel() != "narrator" || sp.GetWire() != WireLiftAll {
+		t.Fatalf("inv.Audio.Speech = %+v", sp)
+	}
+	if qs := SpeechQueriesOf(rt); len(qs) != 1 || qs[0].Path != "/voices" {
+		t.Fatalf("SpeechQueriesOf = %+v, want [/voices]", qs)
+	}
+
+	// voices_path: "none" disables live voice probing.
+	spec.Speech.VoicesPath = "none"
+	rtNoProbe, err := NewCustomSpecRuntime(spec, "")
+	if err != nil {
+		t.Fatalf("NewCustomSpecRuntime voices_path=none: %v", err)
+	}
+	if qs := SpeechQueriesOf(rtNoProbe); len(qs) != 0 {
+		t.Fatalf("SpeechQueriesOf(none) = %+v, want empty", qs)
+	}
+
+	// Validation errors and warnings.
+	badSpec := &v1.CustomRuntimeSpec{
+		Id:     "bad-tts",
+		Launch: &v1.CustomLaunchSpec{Command: "python3"},
+		Speech: &v1.CustomSpeech{Enabled: true, Wire: "bogus", VoicesPath: "no-leading-slash"},
+	}
+	errs, warns := ValidateCustomSpec(badSpec)
+	if len(errs) < 2 || len(warns) == 0 {
+		t.Fatalf("ValidateCustomSpec bad speech: errs=%v warns=%v", errs, warns)
+	}
+	disabledWithOpts := &v1.CustomRuntimeSpec{
+		Id:     "disabled-tts",
+		Launch: &v1.CustomLaunchSpec{Command: "python3"},
+		Speech: &v1.CustomSpeech{Enabled: false, Reference: true},
+	}
+	errs, warns = ValidateCustomSpec(disabledWithOpts)
+	if len(errs) != 0 || len(warns) == 0 {
+		t.Fatalf("ValidateCustomSpec disabled with options: errs=%v warns=%v", errs, warns)
+	}
+
+	// Built-in ad-hoc custom runtime supports speech=true param while defaulting off.
+	var adhoc Custom
+	if adhoc.Speech(nil, nil) != nil {
+		t.Fatal("ad-hoc Custom.Speech(nil) should be nil")
+	}
+	if caps, chats := adhoc.Audio(nil, nil); len(caps) != 0 || !chats {
+		t.Fatalf("ad-hoc Custom.Audio(nil) = %v, %v, want nil, true", caps, chats)
+	}
+	invOff := &v1.RuntimeInventory{}
+	PopulateAudioInventory(adhoc, nil, nil, nil, invOff)
+	if invOff.GetAudio() != nil {
+		t.Fatalf("ad-hoc non-speech inv.Audio = %+v, want nil", invOff.GetAudio())
+	}
+	invOn, err := adhoc.Inventory(Launch{Name: "adhoc-tts", Port: 18081}, map[string]string{"speech": "true"})
+	if err != nil {
+		t.Fatalf("adhoc Inventory: %v", err)
+	}
+	PopulateAudioInventory(adhoc, map[string]string{"speech": "true"}, nil, nil, invOn)
+	if invOn.GetAudio().GetSpeech() == nil || !slices.Equal(invOn.GetAudio().GetCapabilities(), []string{CapabilitySpeech}) {
+		t.Fatalf("ad-hoc speech inv.Audio = %+v", invOn.GetAudio())
+	}
+}

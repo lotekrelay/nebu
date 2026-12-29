@@ -139,7 +139,7 @@ func reloadDaemon(t *testing.T, path string) (*Daemon, *logSink) {
 	}
 	d := &Daemon{Config: cfg, Gateway: g, Log: log, LogLevel: level, ConfigPath: path, reloads: make(chan struct{}, 1), reloadEvery: 20 * time.Millisecond}
 	d.Store = blobs
-	d.Puller = &pull.Puller{Fetcher: transfer.New(1, 1<<16, 1, log)}
+	d.Puller = &pull.Puller{Fetcher: transfer.New(log)}
 	d.Doctor = &doctor.Doctor{}
 	d.Notifier = &notify.Notifier{Events: bus, Log: log}
 	if !cfg.GetAuth().GetDisabled() {
@@ -203,11 +203,6 @@ func TestSavedSettingsStandOverConfigReloads(t *testing.T) {
 	in.SignIn = &v1.SignIn{SessionSeconds: 600}
 	if _, err := d.Settings.Update(ctx, in); !errors.Is(err, settings.ErrSetting) {
 		t.Fatalf("a sign in setting with authentication off: %v", err)
-	}
-	in = d.Settings.Get()
-	in.Downloads = &v1.Downloads{Connections: 2, Retries: 2, Windows: []*v1.TransferWindow{{Days: "someday"}}}
-	if _, err := d.Settings.Update(ctx, in); !errors.Is(err, settings.ErrSetting) {
-		t.Fatalf("a download window on no day of the week: %v", err)
 	}
 }
 

@@ -4,7 +4,6 @@ project_name: nebu
 before:
   hooks:
     - make prepare
-    - make hear
 
 builds:
   - id: nebu
@@ -21,27 +20,6 @@ builds:
         -X github.com/lotekrelay/nebu/internal/cli.releaseVersion={{ .Version }}
         -X github.com/lotekrelay/nebu/internal/cli.releaseCommit={{ .FullCommit }}
     mod_timestamp: '{{ .CommitTimestamp }}'
-  - id: nebu-hear
-    main: ./cmd/nebu-hear
-    binary: nebu-hear
-    env:
-      - CGO_ENABLED=0
-    goos: [linux, darwin, windows, freebsd]
-    goarch: [amd64, arm64]
-    flags: [-trimpath, -mod=readonly]
-    ldflags:
-      - -s -w -X main.releaseVersion={{ .Version }}
-    mod_timestamp: '{{ .CommitTimestamp }}'
-    # Without cgo, purego's stand-in for it compiles on FreeBSD only as part of the standard library.
-    overrides:
-      - goos: freebsd
-        goarch: amd64
-        goamd64: v1
-        gcflags: &freebsd_gcflags [github.com/ebitengine/purego/internal/fakecgo=-std]
-      - goos: freebsd
-        goarch: arm64
-        goarm64: v8.0
-        gcflags: *freebsd_gcflags
 
 archives:
   - id: nebu
@@ -57,17 +35,6 @@ archives:
       - compose*.yaml
       - packaging/config.yaml
       - packaging/nebu.service
-  - id: nebu-hear
-    ids: [nebu-hear]
-    name_template: 'nebu-hear_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
-    formats: [tar.gz]
-    format_overrides:
-      - goos: windows
-        formats: [zip]
-    files:
-      - LICENSE*
-      - src: 'build/onnxruntime/{{ .Os }}_{{ .Arch }}/*'
-        strip_parent: true
 
 source:
   enabled: true

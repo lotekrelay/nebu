@@ -6,13 +6,14 @@
 	import { rpc } from '#lib/api/transport.js';
 	import { live } from '#lib/live/events.svelte.js';
 	import { session } from '#lib/auth/session.svelte.js';
+	import { voice } from '#lib/pages/chat/voice.svelte.js';
 	import { prefs } from '#lib/state/prefs.svelte.js';
 	import { allowed, pageOf } from '#lib/shell/nav.js';
 	import Brand from '#lib/shell/Brand.svelte';
 	import Bone from '#lib/ui/Bone.svelte';
 	import SidebarSimpleIcon from 'phosphor-svelte/lib/SidebarSimpleIcon';
 
-	const items = $derived(allowed(session.role));
+	const items = $derived(allowed(session.role, voice.hasVoices));
 	const current = $derived(pageOf(page.url.pathname)?.id);
 	const collapsed = $derived(prefs.railCollapsed);
 

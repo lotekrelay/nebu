@@ -204,6 +204,8 @@ message ListSpeechRoutesResponse {
   // Default voice. Empty uses the model's default.
   string default_voice = 4;
   repeated TranscriptionRoute transcribers = 5;
+  // Whether the host has a speech route, a stored speech model, or a speech-enabled runtime.
+  bool available = 6;
 }
 
 // Voices, each account's own and the ones shared with everyone

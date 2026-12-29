@@ -236,9 +236,11 @@ func PopulateAudioInventory(rt Runtime, params map[string]string, d *v1.Descript
 	var queries []SpeechQuery
 	if a, ok := rt.(AudioServer); ok {
 		caps, chats := a.Audio(params, inv)
-		ac = &v1.AudioCapabilities{Capabilities: slices.Clone(caps), Chats: chats}
+		if len(caps) > 0 || !chats || !IsOpaque(rt) {
+			ac = &v1.AudioCapabilities{Capabilities: slices.Clone(caps), Chats: chats}
+		}
 	}
-	if s, ok := rt.(SpeechServer); ok && d != nil {
+	if s, ok := rt.(SpeechServer); ok && (d != nil || IsOpaque(rt)) {
 		if traits := s.Speech(params, d); traits != nil {
 			if by, ok := rt.(InstallSpeech); ok && install != nil {
 				by.InstallSpeech(install, traits)
@@ -266,12 +268,18 @@ func PopulateAudioInventory(rt Runtime, params map[string]string, d *v1.Descript
 
 // SpeechQueriesOf returns the live HTTP capability probes for a runtime's speech endpoint without reading disk files.
 func SpeechQueriesOf(rt Runtime) []SpeechQuery {
-	switch rt.(type) {
+	switch r := rt.(type) {
 	case LlamaCpp:
 		return []SpeechQuery{VoicesAt("/props")}
 	case VLLMOmni:
 		return []SpeechQuery{VoicesAt(voicesPath), SchemaAt("/openapi.json")}
 	case SGLangOmni, AudioCpp:
+		return []SpeechQuery{VoicesAt(voicesPath)}
+	case *CustomSpecRuntime:
+		if q := customVoicesQuery(r.spec.GetSpeech()); q != nil {
+			return []SpeechQuery{*q}
+		}
+	case Custom:
 		return []SpeechQuery{VoicesAt(voicesPath)}
 	}
 	return nil

@@ -15,7 +15,7 @@ func TestSpeechAndTranscriptionAreKindsApart(t *testing.T) {
 		rt            Runtime
 		speaks, hears bool
 	}{
-		{Hear{}, false, true}, {VLLMOmni{}, true, false}, {AudioCpp{}, true, true}, {SGLangOmni{}, true, true}, {VLLM{}, false, true},
+		{VLLMOmni{}, true, false}, {AudioCpp{}, true, true}, {SGLangOmni{}, true, true}, {VLLM{}, false, true},
 		{LlamaCpp{}, false, false}, {SGLang{}, false, false}, {NeMo{}, false, false}, {SDCpp{}, false, false},
 	} {
 		kinds := Kinds(c.rt)
@@ -25,13 +25,6 @@ func TestSpeechAndTranscriptionAreKindsApart(t *testing.T) {
 		if got := Describe(c.rt).GetKinds(); !slices.Equal(got, kinds) {
 			t.Fatalf("%s is described as serving %v", c.rt.ID(), got)
 		}
-	}
-	// A speech model in the transcriber's own format is none of its models
-	if Loads(Hear{}, "onnx", &v1.Descriptor{FormatId: "onnx", Kind: speaks}) || Accepts(Hear{}, "onnx", speaks) {
-		t.Fatal("the transcriber lists itself for a speech model")
-	}
-	if !Loads(Hear{}, "onnx", &v1.Descriptor{FormatId: "onnx", Kind: hears, Architecture: Hear{}.Architectures()[0]}) {
-		t.Fatal("the transcriber does not list itself for a transcription model of its own")
 	}
 	// A transcription model is none of a speech runtime's, nor a language runtime's that transcribes nothing
 	listens := &v1.Descriptor{FormatId: "safetensors", Kind: hears}
@@ -43,11 +36,11 @@ func TestSpeechAndTranscriptionAreKindsApart(t *testing.T) {
 		t.Fatal("a model that speaks and transcribes is listed by the runtimes of either kind")
 	}
 	r := registry(t)
-	if mask := r.MaskOf([]string{"onnx"}, speaks); mask&r.Bit(Hear{}.ID()) != 0 {
-		t.Fatal("the transcriber is in the mask of a speech model")
+	if mask := r.MaskOf([]string{"safetensors"}, speaks); mask&r.Bit(VLLMOmni{}.ID()) == 0 || mask&r.Bit(VLLM{}.ID()) != 0 {
+		t.Fatal("speech mask includes wrong runtimes")
 	}
-	if mask := r.MaskOf([]string{"onnx"}, speaks, hears); mask&r.Bit(Hear{}.ID()) == 0 {
-		t.Fatal("the transcriber is not in the mask of a model that is both")
+	if mask := r.MaskOf([]string{"safetensors"}, speaks, hears); mask&r.Bit(VLLM{}.ID()) == 0 || mask&r.Bit(VLLMOmni{}.ID()) == 0 {
+		t.Fatal("combined mask misses speech or transcription runtimes")
 	}
 }
 
@@ -72,9 +65,6 @@ func TestAudioHeaderKinds(t *testing.T) {
 	}
 	if got := kinds(nil); !slices.Equal(got, []v1.ModelKind{speaks}) {
 		t.Fatalf("a GGUF with no spec is %v", got)
-	}
-	if got := registry(t).ArchKinds()[Hear{}.Architectures()[0]](nil); !slices.Equal(got, []v1.ModelKind{hears}) {
-		t.Fatalf("an export of the transcriber's architecture is %v", got)
 	}
 }
 

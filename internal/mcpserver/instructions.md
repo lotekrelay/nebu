@@ -27,7 +27,6 @@ Nebu stores model weights, installs inference runtimes, and serves models behind
 | `vllm-omni` | `safetensors` speech and omni models, such as OmniVoice and Qwen3-TTS | an NVIDIA GPU |
 | `sglang-omni` | `safetensors` omni and speech models | an NVIDIA GPU |
 | `audiocpp` | `gguf` and `safetensors` speech models (audio.cpp) | any device |
-| `hear` | `onnx` transcription models (nebu-hear) | Linux (CPU or NVIDIA GPU) |
 | `relay-openai`, `relay-anthropic`, `relay-ollama` | a provider's hosted models | nothing to install |
 
 - The weight format decides which runtimes can serve a model. `get_runtime` says whether this host can run one, what it lacks, and how to install it.
@@ -105,7 +104,8 @@ Nebu stores model weights, installs inference runtimes, and serves models behind
 - Nebu supports completely unclassified black-box custom runtimes for any workload — one-off inference forks, workflow servers, media/3D generators, headless workers, containers, or arbitrary TCP/UDP daemons — with zero model classification and unconstrained routing (`http_host` at exact `/`, arbitrary `http_path` with optional `strip_prefix`, dedicated `listen` for root `/` HTTP/WS/h2c or raw L4 TCP/UDP, `model_route` `/v1/*` passthrough, or zero ports for headless workers).
 - `list_custom_runtimes`, `get_custom_runtime`, `put_custom_runtime`, `delete_custom_runtime`, `preview_custom_runtime` manage declarative `<custom_dir>/<id>/runtime.yaml` specs (also watched live on disk).
 - `list_runtime_files`, `read_runtime_file`, `put_runtime_file`, `delete_runtime_file` manage scripts/binaries/configs inside a custom runtime's bundle directory (`{{.BundleDir}}`), while `list_slot_files`, `read_slot_file`, `put_slot_file`, `delete_slot_file` manage persistent per-slot workspace files (`{{.StateDir}}`, e.g., config files, workflows, or persistent application state).
-- Built-in `custom` runtime also launches ad-hoc binaries or OCI containers directly via slot params without creating a YAML spec.
+- Built-in `custom` runtime also launches ad-hoc binaries or OCI containers directly via slot params without creating a YAML spec (pass `speech=true` to advertise OpenAI-compatible TTS on the route).
+- Custom runtimes serving an OpenAI-compatible `/v1/audio/speech` endpoint can declare `speech: { enabled: true }` (with optional `reference`, `transcript`, `instructions`, `language`, `streams`, `seeds`, `extras`, `any_voice`, `sample_rate`, `formats`, `languages`, `voices`, `voices_path`, `chats`, `wire`) alongside `expose[].model_route: true` to integrate with nebu voice profiles, `/v1/audio/speech`, chat read-aloud, and `/voices`.
 - Use `pull_model` with `raw: true` to store arbitrary repositories verbatim (`format_id: "raw"`) without weight parsing, or omit `source_id`/`repo`/`group` in `run_model` / `swap_slot` for model-less custom runtimes (`model: none` or `optional`).
 - Use `instance_stdin` to send commands to interactive runtimes (`stdin: true`) and capture output lines; use `invoke_route` to call any HTTP method/path/query/body on any custom or standard route.
 - Custom runtimes declaring `interface.mcp_path`, `interface.openapi_path`, or `interface.operations` (`http`, `stdin`, or `exec`) are automatically bridged as live `route:<name>` tool servers usable by any LLM slot, Discord bot, or `call_tool`. Custom runtimes enabling `inject.gateway`, `inject.tools`, or `inject.blobs` receive an ephemeral scoped `NEBU_RUNTIME_TOKEN` and loopback `/_runtime/*` URLs.

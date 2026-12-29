@@ -279,7 +279,6 @@ func TestSettingsLayerOverTheConfigFile(t *testing.T) {
 	ctx := context.Background()
 	base := &v1.Settings{
 		LogLevel:      "info",
-		Downloads:     &v1.Downloads{Connections: 4, Retries: 5},
 		Storage:       &v1.DiskLimits{MinFreeBytes: 1 << 30},
 		Notifications: &v1.Notifications{},
 	}
@@ -294,12 +293,11 @@ func TestSettingsLayerOverTheConfigFile(t *testing.T) {
 	if err := m.Rebase(base); err != nil {
 		t.Fatal(err)
 	}
-	if applied.GetDownloads().GetConnections() != 4 || applied.GetLogLevel() != "info" {
+	if applied.GetStorage().GetMinFreeBytes() != 1<<30 || applied.GetLogLevel() != "info" {
 		t.Fatalf("the config file's values are not in force: %v", applied)
 	}
 	in := m.Get()
 	in.LogLevel = "debug"
-	in.Downloads = &v1.Downloads{Connections: 8, Retries: 5}
 	in.Storage = &v1.DiskLimits{MinFreeBytes: 1 << 30}
 	in.Notifications = &v1.Notifications{Webhooks: []*v1.Webhook{{Name: " ops  chat ", Url: " https://hooks.example/a ", Enabled: true, Events: []v1.NotifyEvent{v1.NotifyEvent_NOTIFY_EVENT_TASK_FAILED, v1.NotifyEvent_NOTIFY_EVENT_MODEL_FAILED, v1.NotifyEvent_NOTIFY_EVENT_TASK_FAILED}}}}
 	got, err := m.Update(ctx, in)
@@ -309,27 +307,27 @@ func TestSettingsLayerOverTheConfigFile(t *testing.T) {
 	if got.GetStorage() != nil {
 		t.Errorf("a storage section equal to the config file's was stored: %v", got.GetStorage())
 	}
-	if applied.GetDownloads().GetConnections() != 8 || applied.GetLogLevel() != "debug" || applied.GetStorage().GetMinFreeBytes() != 1<<30 {
+	if applied.GetLogLevel() != "debug" || applied.GetStorage().GetMinFreeBytes() != 1<<30 {
 		t.Errorf("in force after the save: %v", applied)
 	}
 	hooks := applied.GetNotifications().GetWebhooks()
 	if len(hooks) != 1 || hooks[0].GetUrl() != "https://hooks.example/a" || hooks[0].GetName() != "ops chat" || hooks[0].GetId() == "" || hooks[0].GetFormat() != v1.WebhookFormat_WEBHOOK_FORMAT_EVENT || len(hooks[0].GetEvents()) != 2 {
 		t.Errorf("webhooks in force: %v", hooks)
 	}
-	base.Downloads.Connections, base.Storage.MinFreeBytes = 2, 5<<30
+	base.Storage.MinFreeBytes = 5 << 30
 	if err := m.Rebase(base); err != nil {
 		t.Fatal(err)
 	}
-	if applied.GetDownloads().GetConnections() != 8 || applied.GetStorage().GetMinFreeBytes() != 5<<30 {
-		t.Errorf("after a config reload the stored downloads or the file's storage are not in force: %v", applied)
+	if applied.GetLogLevel() != "debug" || applied.GetStorage().GetMinFreeBytes() != 5<<30 {
+		t.Errorf("after a config reload the stored log level or the file's storage are not in force: %v", applied)
 	}
 	in = m.Get()
-	in.Downloads = &v1.Downloads{Connections: 2, Retries: 5}
+	in.Storage = &v1.DiskLimits{MinFreeBytes: 5 << 30}
 	in.LogLevel = "info"
 	if got, err = m.Update(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	if got.GetDownloads() != nil || got.GetLogLevel() != "" {
+	if got.GetStorage() != nil || got.GetLogLevel() != "" {
 		t.Errorf("values set back to the config file's stayed stored: %v", got)
 	}
 	for name, bad := range map[string]*v1.Settings{

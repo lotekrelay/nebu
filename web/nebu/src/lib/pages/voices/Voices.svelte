@@ -34,11 +34,10 @@
 	}, [EventKind.VOICE]);
 
 	$effect(() => {
-		void list.load({ query });
+		if (voice.hasVoices) void list.load({ query });
 	});
 
 	const routes = $derived(voice.speech);
-	const transcribes = $derived(voice.transcribers.length > 0);
 	const routesLoaded = $derived(voice.loaded);
 
 	let player: HTMLAudioElement | undefined;
@@ -128,57 +127,59 @@
 	}
 </script>
 
-<PageHeader />
+{#if voice.hasVoices}
+	<PageHeader />
 
-<Card title="Voices" info="Save voices to use by name in chats, calls and speech requests." flush>
-	{#snippet tools()}
-		<SearchBox bind:value={query} label="Search voices" />
-		<NeoButton class="primary" elevation={2} onclick={make}>{#snippet icon()}<PlusIcon size={16} />{/snippet}Voice</NeoButton>
-	{/snippet}
-	{#if !list.settled}
-		<Skeleton rows={3} secondary="24ch" />
-	{:else if list.error}
-		<Empty text={list.error} action="Retry" onclick={() => list.refresh()} />
-	{:else if voices.length === 0 && query}
-		<Empty icon={UserSoundIcon} text="No voices match" />
-	{:else if voices.length === 0}
-		<Empty icon={UserSoundIcon} text="No voices" hint={routesLoaded && routes.length === 0 ? 'Start a speech model to create and use voices.' : 'Clone a recording, describe a new voice, or customize a built-in voice.'} action="Create voice" onclick={make} primary />
-	{:else}
-		<List head={{ primary: 'Voice', secondary: 'Description', facts: ['Kind', 'Model', 'Settings', 'Language', 'Clip'] }}>
-			{#each voices as v (v.id)}
-				{@const now = standing(v)}
-				<ListRow
-					lamp={v.error || now.idle ? 'warning' : 'success'}
-					shape={v.mine ? 'filled' : 'hollow'}
-					primary={v.name}
-					primaryTip={v.mine ? (v.shared ? 'Yours, shared with every account' : 'Yours') : 'Shared with you by another account'}
-					secondary={v.error || (now.idle ? `${v.model} is not running` : '') || v.description || v.instructions || v.transcript || now.own}
-					secondaryColor={v.error || now.idle ? 'warning' : undefined}
-					secondaryTip={v.error ? `Voice unavailable: ${v.error}` : now.idle ? `The voice was made for ${v.model}, which is not running. Start it or select another model in the voice settings.` : undefined}
-					facts={[
-						{ value: enumLabel(VoiceKindSchema, v.kind) },
-						{ value: v.model || 'any', tip: v.model ? (now.idle ? 'Not running' : undefined) : 'Any running model that can speak it' },
-						{ value: now.set || 'N/A', tip: now.set || "Uses the model default settings", clip: true },
-						{ value: v.language || 'N/A' },
-						{ value: v.sample ? clock(Math.round(v.sample.seconds)) : 'N/A', tip: v.sample ? undefined : 'Built-in voices have no reference clip' }
-					]}
-					menu={v.mine
-						? [
-								{ label: 'Edit', onclick: () => edit(v) },
-								...(v.sample ? [{ label: 'Play sample', onclick: () => playClip(v) }] : []),
-								{ label: 'Delete', danger: true, confirm: `Delete ${v.name}?`, onclick: () => remove(v) }
-							]
-						: v.sample
-							? [{ label: 'Play sample', onclick: () => playClip(v) }]
-							: undefined}
-				>
-					{#snippet action()}
-						<RowAction label={playing === v.id ? 'Stop' : 'Preview'} play={playing !== v.id} loading={fetching === v.id} disabled={!!v.error} onclick={() => play(v)} />
-					{/snippet}
-				</ListRow>
-			{/each}
-		</List>
-	{/if}
-</Card>
+	<Card title="Voices" info="Save voices to use by name in chats, calls and speech requests." flush>
+		{#snippet tools()}
+			<SearchBox bind:value={query} label="Search voices" />
+			<NeoButton class="primary" elevation={2} onclick={make}>{#snippet icon()}<PlusIcon size={16} />{/snippet}Voice</NeoButton>
+		{/snippet}
+		{#if !list.settled}
+			<Skeleton rows={3} secondary="24ch" />
+		{:else if list.error}
+			<Empty text={list.error} action="Retry" onclick={() => list.refresh()} />
+		{:else if voices.length === 0 && query}
+			<Empty icon={UserSoundIcon} text="No voices match" />
+		{:else if voices.length === 0}
+			<Empty icon={UserSoundIcon} text="No voices" hint={routesLoaded && routes.length === 0 ? 'Start a speech model to create and use voices.' : 'Clone a recording, describe a new voice, or customize a built-in voice.'} action="Create voice" onclick={make} primary />
+		{:else}
+			<List head={{ primary: 'Voice', secondary: 'Description', facts: ['Kind', 'Model', 'Settings', 'Language', 'Clip'] }}>
+				{#each voices as v (v.id)}
+					{@const now = standing(v)}
+					<ListRow
+						lamp={v.error || now.idle ? 'warning' : 'success'}
+						shape={v.mine ? 'filled' : 'hollow'}
+						primary={v.name}
+						primaryTip={v.mine ? (v.shared ? 'Yours, shared with every account' : 'Yours') : 'Shared with you by another account'}
+						secondary={v.error || (now.idle ? `${v.model} is not running` : '') || v.description || v.instructions || v.transcript || now.own}
+						secondaryColor={v.error || now.idle ? 'warning' : undefined}
+						secondaryTip={v.error ? `Voice unavailable: ${v.error}` : now.idle ? `The voice was made for ${v.model}, which is not running. Start it or select another model in the voice settings.` : undefined}
+						facts={[
+							{ value: enumLabel(VoiceKindSchema, v.kind) },
+							{ value: v.model || 'any', tip: v.model ? (now.idle ? 'Not running' : undefined) : 'Any running model that can speak it' },
+							{ value: now.set || 'N/A', tip: now.set || "Uses the model default settings", clip: true },
+							{ value: v.language || 'N/A' },
+							{ value: v.sample ? clock(Math.round(v.sample.seconds)) : 'N/A', tip: v.sample ? undefined : 'Built-in voices have no reference clip' }
+						]}
+						menu={v.mine
+							? [
+									{ label: 'Edit', onclick: () => edit(v) },
+									...(v.sample ? [{ label: 'Play sample', onclick: () => playClip(v) }] : []),
+									{ label: 'Delete', danger: true, confirm: `Delete ${v.name}?`, onclick: () => remove(v) }
+								]
+							: v.sample
+								? [{ label: 'Play sample', onclick: () => playClip(v) }]
+								: undefined}
+					>
+						{#snippet action()}
+							<RowAction label={playing === v.id ? 'Stop' : 'Preview'} play={playing !== v.id} loading={fetching === v.id} disabled={!!v.error} onclick={() => play(v)} />
+						{/snippet}
+					</ListRow>
+				{/each}
+			</List>
+		{/if}
+	</Card>
 
-<VoiceEditor bind:open={editorOpen} voice={editing} {routes} {transcribes} canShare={account.reads} onsaved={() => list.refresh()} />
+	<VoiceEditor bind:open={editorOpen} voice={editing} {routes} canShare={account.reads} onsaved={() => list.refresh()} />
+{/if}

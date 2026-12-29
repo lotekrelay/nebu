@@ -34,7 +34,7 @@ type Engine struct {
 	Jobs int
 	// Where a latest ref reads releases from
 	Sources *sources.Registry
-	// Moves archives and patches under the transfer limits
+	// Downloads archives and patches with resume and retries
 	Fetcher *transfer.Fetcher
 	Log     *slog.Logger
 }
@@ -254,12 +254,6 @@ func (e *Engine) fetch(ctx context.Context, s *Selection, b *v1.Build, out io.Wr
 		}
 		return at, nil
 	case src.Repo != "":
-		// Respect paused windows before starting git.
-		if e.Fetcher != nil {
-			if err := e.Fetcher.Hold(ctx); err != nil {
-				return "", err
-			}
-		}
 		sha, err := sources.Checkout(ctx, src.Repo, b.GetRef(), dest, out)
 		if err != nil {
 			return "", err

@@ -1,13 +1,14 @@
 <script lang="ts">
 	import { create } from '@bufbuild/protobuf';
-	import { untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import type { ModelEntry } from '#lib/api/gateway.js';
-	import { num, shortId } from '#lib/format.js';
+	import { defaultBrowserLang, languageLabel, onTinyasrCacheChange, tinyasr, tinyasrCacheBytes, tinyAsrLanguageOptions } from '#lib/audio/tinyasr.js';
+	import { bytes, num, shortId } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
 	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { NeoTextarea } from '#lib/neo/inputs/index.js';
 	import { serializeChatSettings, type Mode } from '#lib/pages/chat/chat.svelte.js';
-	import { browserVoice, voice } from '#lib/pages/chat/voice.svelte.js';
+	import { browserTranscriber, browserVoice, voice } from '#lib/pages/chat/voice.svelte.js';
 	import { routeNote, transcriberOptions, unsetVoice, voiceOptions as routeVoices } from '#lib/pages/voices/voices.js';
 	import { ChatImageSettingsSchema, ChatVideoSettingsSchema, type ChatSettings } from '#lib/proto/nebu/v1/chat_pb.js';
 	import { ToolServerState, type ToolServerStatus } from '#lib/proto/nebu/v1/tools_pb.js';
@@ -157,12 +158,37 @@
 	const usingBrowser = $derived(voice.source === browserVoice || (!voice.source && !speechDefault));
 	const voiceOptions = $derived(voice.voices.map((v): Option<string> => ({ value: v.voiceURI, label: v.name, description: v.lang })));
 	const keptOptions = $derived(routeVoices(voice.route, voice.kept, voice.voice));
-	const listenOptions = $derived(transcriberOptions(voice.transcribers, voice.listen));
-	const listenDefault = $derived(voice.listenDefault);
-	const showVoiceArea = $derived(!media || listenOptions.length > 0);
+	const listenOptions = $derived.by((): Option<string>[] => {
+		const options: Option<string>[] = [{ value: browserTranscriber, label: 'Browser (tinyasr)', description: 'On-device WebAssembly (~33 MB, cached in browser)' }];
+		const held = voice.listen === browserTranscriber ? '' : voice.listen;
+		return [...options, ...transcriberOptions(voice.transcribers, held)];
+	});
+	const listenLangOptions = tinyAsrLanguageOptions();
+	const defaultLangLabel = `${languageLabel(defaultBrowserLang())} (browser default)`;
+	let cachedBytes = $state(0);
+	let clearingCache = $state(false);
+
+	async function refreshCacheSize() {
+		cachedBytes = await tinyasrCacheBytes();
+	}
+
+	async function clearAsrCache() {
+		clearingCache = true;
+		try {
+			await tinyasr.clearCache();
+			cachedBytes = 0;
+		} finally {
+			clearingCache = false;
+		}
+	}
+
+	onMount(() => {
+		void refreshCacheSize();
+		return onTinyasrCacheChange(() => void refreshCacheSize());
+	});
 
 	const voiceNote = $derived.by(() => {
-		if (media) return voice.effectiveListen || undefined;
+		if (media) return voice.usingBrowserListen ? 'Browser' : voice.effectiveListen;
 		if (voice.auto) return 'Auto-read';
 		if (voice.source === browserVoice) return 'Browser voice';
 		if (voice.sourceStopped) return `${voice.source} (not running)`;
@@ -319,90 +345,101 @@
 			</Collapse>
 		{/if}
 
-		{#if showVoiceArea}
-			<Collapse label="Voice" note={voiceNote} heading indent={false}>
-				<div class="area-body">
-					<p class="caption secondary">
-						{ghost ? 'Session only (not cached in ghost mode).' : 'Applies across conversations in this browser.'}
-					</p>
-					{#if !media}
-						<FormSection title="Speaking" info="Read aloud and live voice calls.">
+		<Collapse label="Voice" note={voiceNote} heading indent={false}>
+			<div class="area-body">
+				<p class="caption secondary">
+					{ghost ? 'Session only (not cached in ghost mode).' : 'Applies across conversations in this browser.'}
+				</p>
+				{#if !media}
+					<FormSection title="Speaking" info="Read aloud and live voice calls.">
+						<Select
+							bind:value={() => voice.source || undefined, (v) => (voice.source = v ?? '')}
+							options={sourceOptions}
+							label="Speech model"
+							info={fieldTip('speech_model', 'Speech model for read aloud and live calls; clear to follow server default')}
+							unset={speechDefault ? `${speechDefault} (server default)` : 'Browser voice'}
+							clearable
+						/>
+						{#if voice.sourceStopped}
+							<p class="warning-text">
+								{voice.source} is not running — using {voice.effectiveSpeech || 'Browser voice'} until started or cleared.
+							</p>
+						{/if}
+						{#if usingBrowser}
 							<Select
-								bind:value={() => voice.source || undefined, (v) => (voice.source = v ?? '')}
-								options={sourceOptions}
-								label="Speech model"
-								info={fieldTip('speech_model', 'Speech model for read aloud and live calls; clear to follow server default')}
-								unset={speechDefault ? `${speechDefault} (server default)` : 'Browser voice'}
+								bind:value={() => voice.browser || undefined, (v) => (voice.browser = v ?? '')}
+								options={voiceOptions}
+								label="Voice"
+								unset="Device default"
+								message={voiceOptions.length ? undefined : 'No browser voices available'}
+								search={voiceOptions.length > 8}
 								clearable
 							/>
-							{#if voice.sourceStopped}
-								<p class="warning-text">
-									{voice.source} is not running — using {voice.effectiveSpeech || 'Browser voice'} until started or cleared.
-								</p>
-							{/if}
-							{#if usingBrowser}
-								<Select
-									bind:value={() => voice.browser || undefined, (v) => (voice.browser = v ?? '')}
-									options={voiceOptions}
-									label="Voice"
-									unset="Device default"
-									message={voiceOptions.length ? undefined : 'No browser voices available'}
-									search={voiceOptions.length > 8}
-									clearable
-								/>
-							{:else if voice.route}
-								<Select
-									bind:value={() => voice.voice || undefined, (v) => (voice.voice = v ?? '')}
-									options={keptOptions}
-									label="Voice"
-									unset={unsetVoice(voice.route)}
-									message={keptOptions.length ? undefined : `${voice.route.name} has no built-in or saved voices`}
-									search={keptOptions.length > 8}
-									clearable
-								/>
-								<div class="link-row caption">
-									<NeoButton text href="/voices">Manage voices</NeoButton>
-								</div>
-							{/if}
-							<Switch bind:checked={voice.auto} label="Read answers aloud" info="Automatically speak each assistant response as it is written" />
-							<Slider
-								inline
-								bind:value={() => Math.round(voice.volume * 100), (n) => (voice.volume = (n ?? 100) / 100)}
-								min={0}
-								max={100}
-								step={5}
-								unit="%"
-								label="Volume"
-								info="Playback volume for read aloud, calls, and voice previews"
-							/>
-						</FormSection>
-					{/if}
-					<FormSection title="Listening" info="Microphone dictation and live call transcription.">
-						{#if listenOptions.length}
+						{:else if voice.route}
 							<Select
-								bind:value={() => voice.listen || undefined, (v) => (voice.listen = v ?? '')}
-								options={listenOptions}
-								label="Transcription model"
-								info={fieldTip('transcription_model', 'Used for microphone dictation and live call transcription')}
-								unset={listenDefault ? `${listenDefault} (server default)` : undefined}
-								search={listenOptions.length > 8}
+								bind:value={() => voice.voice || undefined, (v) => (voice.voice = v ?? '')}
+								options={keptOptions}
+								label="Voice"
+								unset={unsetVoice(voice.route)}
+								message={keptOptions.length ? undefined : `${voice.route.name} has no built-in or saved voices`}
+								search={keptOptions.length > 8}
 								clearable
 							/>
-							{#if voice.listenStopped}
-								<p class="warning-text">
-									{voice.listen} is not running{voice.effectiveListen ? ` — using ${voice.effectiveListen} instead.` : '.'}
-								</p>
-							{/if}
-						{:else}
-							<p class="caption secondary">No transcription or audio model running.</p>
+							<div class="link-row caption">
+								<NeoButton text href="/voices">Manage voices</NeoButton>
+							</div>
 						{/if}
-						{#if !media && readsAudio}
-							<p class="caption secondary">This model natively reads audio — the microphone records an audio attachment sent directly to the model instead of transcribing to text.</p>
-						{/if}
+						<Switch bind:checked={voice.auto} label="Read answers aloud" info="Automatically speak each assistant response as it is written" />
+						<Slider
+							inline
+							bind:value={() => Math.round(voice.volume * 100), (n) => (voice.volume = (n ?? 100) / 100)}
+							min={0}
+							max={100}
+							step={5}
+							unit="%"
+							label="Volume"
+							info="Playback volume for read aloud, calls, and voice previews"
+						/>
 					</FormSection>
-				</div>
-			</Collapse>
-		{/if}
+				{/if}
+				<FormSection title="Listening" info="Microphone dictation and live call transcription.">
+					<Select
+						bind:value={() => voice.listen || undefined, (v) => (voice.listen = v ?? '')}
+						options={listenOptions}
+						label="Transcription"
+						info={fieldTip('transcription_model', 'Runs on-device in the browser via tinyasr WebAssembly by default, or through a running server transcription route')}
+						unset="Browser (tinyasr)"
+						search={listenOptions.length > 8}
+						clearable
+					/>
+					{#if voice.listenStopped}
+						<p class="warning-text">
+							{voice.listen} is not running — using Browser (tinyasr) until started or cleared.
+						</p>
+					{/if}
+					{#if voice.usingBrowserListen}
+						<Select
+							bind:value={() => voice.listenLang || undefined, (v) => (voice.listenLang = v ?? '')}
+							options={listenLangOptions}
+							label="Language"
+							info="Spoken language for on-device tinyasr transcription"
+							unset={defaultLangLabel}
+							search
+							clearable
+						/>
+						{#if cachedBytes > 0}
+							<div class="cache-row">
+								<span class="caption secondary">{bytes(cachedBytes)} cached in browser</span>
+								<NeoButton text class="clear-btn" loading={clearingCache} onclick={clearAsrCache}>Clear cache</NeoButton>
+							</div>
+						{/if}
+					{/if}
+					{#if !media && readsAudio}
+						<p class="caption secondary">This model natively reads audio — the microphone records an audio attachment sent directly to the model instead of transcribing to text.</p>
+					{/if}
+				</FormSection>
+			</div>
+		</Collapse>
 
 		<Collapse label={media ? 'Names' : 'Names & Request'} note={conversationNote} heading indent={false}>
 			<div class="area-body">
@@ -497,6 +534,18 @@
 		display: flex;
 		justify-content: flex-end;
 		margin-top: calc(-1 * var(--nebu-space-2));
+	}
+	.cache-row {
+		display: flex;
+		gap: var(--nebu-space-2);
+		align-items: center;
+		justify-content: space-between;
+	}
+	.cache-row :global(.clear-btn) {
+		--neo-btn-padding: 0 6px;
+		--neo-btn-margin: 0;
+		min-height: 22px;
+		font-size: var(--nebu-text-caption);
 	}
 	.request-opts {
 		padding-top: var(--nebu-space-3);

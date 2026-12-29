@@ -602,18 +602,12 @@ func (r *Registry) API(id string) v1.ApiFlavor {
 
 // Every runtime nebu ships
 func All() []Runtime {
-	return append([]Runtime{LlamaCpp{}, AudioCpp{}, VLLM{}, VLLMOmni{}, SGLang{}, SGLangOmni{}, NeMo{}, SDCpp{}, Hear{}, Custom{}}, relays()...)
+	return append([]Runtime{LlamaCpp{}, AudioCpp{}, VLLM{}, VLLMOmni{}, SGLang{}, SGLangOmni{}, NeMo{}, SDCpp{}, Custom{}}, relays()...)
 }
 
 // A runtime that names the architectures of its own files, as a GGUF header gives them.
 type ArchOwner interface {
 	Architectures() []string
-}
-
-// A runtime whose server loads files of its own architectures and no others.
-type ArchLoader interface {
-	ArchOwner
-	OwnAlone()
 }
 
 // A runtime that determines model compatibility from descriptor metadata.
@@ -625,14 +619,6 @@ type DescriptorLoader interface {
 type Besider interface {
 	Beside(in *v1.Install, repo, at string) []string
 }
-
-// A runtime whose models a catalog files under one task and tags with one of the names given.
-type Catalogued interface {
-	Catalog() (task string, tags []string)
-}
-
-// The catalog task of models that transcribe.
-const TaskTranscription = "automatic-speech-recognition"
 
 // A runtime that selects which stored companion artifacts (e.g. VAE, text encoders, audio tokenizers)
 // a launch of stored with params will actually read.
@@ -725,9 +711,6 @@ func Loads(rt Runtime, formatID string, d *v1.Descriptor) bool {
 	}
 	if !slices.ContainsFunc(descriptor.Kinds(d), func(kind v1.ModelKind) bool { return Accepts(rt, formatID, kind) }) {
 		return false
-	}
-	if a, ok := rt.(ArchLoader); ok {
-		return slices.Contains(a.Architectures(), d.GetArchitecture())
 	}
 	return true
 }

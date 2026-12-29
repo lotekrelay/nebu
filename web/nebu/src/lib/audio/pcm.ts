@@ -64,13 +64,18 @@ export function wavOf(samples: Float32Array | Int16Array, rate: number): Blob {
 
 // Any recording the browser can decode, as one channel of samples at a rate
 export async function decode(clip: Blob, rate: number): Promise<Float32Array> {
-	const decoded = await new OfflineAudioContext(1, 1, rate).decodeAudioData(await clip.arrayBuffer());
-	const mono = new Float32Array(decoded.length);
-	for (let c = 0; c < decoded.numberOfChannels; c++) {
-		const ch = decoded.getChannelData(c);
-		for (let i = 0; i < mono.length; i++) mono[i]! += ch[i]! / decoded.numberOfChannels;
+	const probe = new OfflineAudioContext(1, 1, rate);
+	const decoded = await probe.decodeAudioData(await clip.arrayBuffer());
+	if (decoded.sampleRate === rate && decoded.numberOfChannels === 1) {
+		return decoded.getChannelData(0).slice();
 	}
-	return mono;
+	const frames = Math.max(1, Math.ceil(decoded.duration * rate));
+	const out = new OfflineAudioContext(1, frames, rate);
+	const src = out.createBufferSource();
+	src.buffer = decoded;
+	src.connect(out.destination);
+	src.start();
+	return (await out.startRendering()).getChannelData(0).slice();
 }
 
 // Plays samples as they arrive, each run starting where the one before it ends
@@ -282,9 +287,56 @@ class NebuTap extends AudioWorkletProcessor {
 registerProcessor('nebu-tap', NebuTap);
 `;
 
+const floatTap = `
+class NebuFloatTap extends AudioWorkletProcessor {
+	constructor(options) {
+		super();
+		this.step = sampleRate / options.processorOptions.rate;
+		this.size = options.processorOptions.frame;
+		this.t = 0;
+		this.prevRaw = 0;
+		this.prevFiltered = 0;
+		this.out = new Float32Array(this.size);
+		this.fill = 0;
+	}
+	process(inputs) {
+		const ch = inputs[0] && inputs[0][0];
+		if (!ch || !ch.length) return true;
+		const step = this.step;
+		const n = ch.length;
+		const filt = new Float32Array(n);
+		for (let j = 0; j < n; j++) {
+			const a = j > 0 ? ch[j - 1] : this.prevRaw;
+			const b = ch[j];
+			const d = j + 1 < n ? ch[j + 1] : ch[j];
+			filt[j] = step >= 2 ? (a + b + d) / 3 : b;
+		}
+		let t = this.t;
+		while (t < n - 1) {
+			const k = Math.floor(t);
+			const f = t - k;
+			const a = k < 0 ? this.prevFiltered : filt[k];
+			this.out[this.fill++] = a + (filt[k + 1] - a) * f;
+			if (this.fill === this.size) {
+				const chunk = this.out;
+				this.out = new Float32Array(this.size);
+				this.fill = 0;
+				this.port.postMessage(chunk, [chunk.buffer]);
+			}
+			t += step;
+		}
+		this.t = t - n;
+		this.prevRaw = ch[n - 1];
+		this.prevFiltered = filt[n - 1];
+		return true;
+	}
+}
+registerProcessor('nebu-float-tap', NebuFloatTap);
+`;
+
 export const canListen = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof AudioWorkletNode !== 'undefined';
 
-// The microphone as frames of 16 bit samples at a rate, with the browser's echo cancelling on so that what the page
+// The microphone as frames of samples at a rate, with the browser's echo cancelling on so that what the page
 // plays is not heard back
 export class Microphone {
 	#stream: MediaStream | undefined;
@@ -292,7 +344,7 @@ export class Microphone {
 	#node: AudioWorkletNode | undefined;
 	#url = '';
 
-	// Opens the microphone, calling back with each frame until it is closed
+	// Opens the microphone as 16 bit PCM frames, calling back with each frame until it is closed
 	async open(ctx: AudioContext, rate: number, frameMs: number, onframe: (frame: Int16Array) => void): Promise<void> {
 		this.#stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
 		try {
@@ -301,6 +353,22 @@ export class Microphone {
 			this.#source = ctx.createMediaStreamSource(this.#stream);
 			this.#node = new AudioWorkletNode(ctx, 'nebu-tap', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, processorOptions: { rate, frame: Math.round((rate * frameMs) / 1000) } });
 			this.#node.port.onmessage = (e: MessageEvent<Int16Array>) => onframe(e.data);
+			this.#source.connect(this.#node);
+		} catch (err) {
+			this.close();
+			throw err;
+		}
+	}
+
+	// Opens the microphone as mono float32 frames in [-1, 1], resampled cleanly to rate
+	async openFloat(ctx: AudioContext, rate: number, frameMs: number, onframe: (frame: Float32Array) => void): Promise<void> {
+		this.#stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+		try {
+			this.#url = URL.createObjectURL(new Blob([floatTap], { type: 'text/javascript' }));
+			await ctx.audioWorklet.addModule(this.#url);
+			this.#source = ctx.createMediaStreamSource(this.#stream);
+			this.#node = new AudioWorkletNode(ctx, 'nebu-float-tap', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, processorOptions: { rate, frame: Math.round((rate * frameMs) / 1000) } });
+			this.#node.port.onmessage = (e: MessageEvent<Float32Array>) => onframe(e.data);
 			this.#source.connect(this.#node);
 		} catch (err) {
 			this.close();
@@ -319,8 +387,12 @@ export class Microphone {
 }
 
 // How loud a frame of samples is, from nothing to one
-export function loudness(frame: Int16Array): number {
+export function loudness(frame: Int16Array | Float32Array): number {
 	let sum = 0;
+	if (frame instanceof Float32Array) {
+		for (const v of frame) sum += v * v;
+		return Math.min(1, Math.sqrt(sum / Math.max(1, frame.length)) * 4);
+	}
 	for (const v of frame) sum += v * v;
 	return Math.min(1, (Math.sqrt(sum / Math.max(1, frame.length)) / 0x8000) * 4);
 }

@@ -138,8 +138,8 @@ func TestDiagnosticsForRuntimes(t *testing.T) {
 	}
 
 	// Default fallback for runtimes without Diagnoser.
-	hear := targetMap(Hear{})
-	if got := queryNames(hear["server"]); !slices.Equal(got, []string{"help", "version"}) {
+	fallback := targetMap(Relay{Speaks: v1.ApiFlavor_API_FLAVOR_OPENAI})
+	if got := queryNames(fallback["server"]); !slices.Equal(got, []string{"help", "version"}) {
 		t.Fatalf("default fallback queries = %v", got)
 	}
 }

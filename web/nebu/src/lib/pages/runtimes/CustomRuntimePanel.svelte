@@ -229,6 +229,45 @@ lifecycle:
 `
 		},
 		{
+			id: 'tts-server',
+			label: 'TTS / Speech Server',
+			yaml: `id: custom-tts
+name: Custom TTS Server
+description: OpenAI-compatible /v1/audio/speech server with voice profiles and /voices support
+launch:
+  driver: process
+  command: python3
+  args:
+    - "{{.BundleDir}}/server.py"
+    - "--host"
+    - "{{.Host}}"
+    - "--port"
+    - "{{.Port}}"
+  model: optional
+ports:
+  - name: http
+    protocol: http
+    bind: loopback
+expose:
+  - port: http
+    model_route: true
+    wire_flavor: openai
+    auth: gateway
+speech:
+  enabled: true
+  reference: false
+  instructions: true
+  formats: [wav, mp3, pcm]
+  sample_rate: 24000
+  voices_path: /v1/audio/voices
+lifecycle:
+  ready:
+    port: http
+    http_path: /health
+  restart_policy: on_failure
+`
+		},
+		{
 			id: 'container',
 			label: 'OCI Container',
 			yaml: `id: custom-container
@@ -395,6 +434,7 @@ lifecycle:
 			{#if !isNew && runtime}
 				<div class="badges">
 					<NeoPill size="small" tinted color="primary" label="custom" />
+					{#if runtime.spec?.speech?.enabled}<NeoPill size="small" tinted color="success" label="speech" />{/if}
 					{#if runtime.readOnly}<NeoPill size="small" tinted label="read-only" />{/if}
 					{#if !runtime.valid}<NeoPill size="small" tinted color="error" label="invalid" />{/if}
 				</div>

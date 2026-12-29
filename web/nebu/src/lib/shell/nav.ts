@@ -44,8 +44,8 @@ export function pageOf(pathname: string): NavPage | undefined {
 	return pages.find((p) => p.match.includes(first));
 }
 
-export function allowed(role: Role): NavPage[] {
-	return pages.filter((p) => p.roles.includes(role));
+export function allowed(role: Role, voicesAvailable = false): NavPage[] {
+	return pages.filter((p) => p.roles.includes(role) && (p.id !== 'voices' || voicesAvailable));
 }
 
 // Where a role lands after sign in

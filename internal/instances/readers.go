@@ -126,7 +126,7 @@ func (m *Manager) Speech(id string) *runtimes.SpeechTraits {
 		return nil
 	}
 	d := m.servedDescriptor(in)
-	if d == nil {
+	if d == nil && !runtimes.IsOpaque(in.rt) {
 		return nil
 	}
 	traits := s.Speech(rec.GetParams(), d)

@@ -81,6 +81,12 @@ func (g *Gateway) capabilities(rt *v1.Route) []string {
 			if len(ci.GetOperations()) > 0 || ci.GetToolServer() != "" {
 				out = append(out, "tools")
 			}
+			audio, _ := g.ownAudio(rt)
+			for _, cap := range audio {
+				if !slices.Contains(out, cap) {
+					out = append(out, cap)
+				}
+			}
 			return out
 		}
 	}

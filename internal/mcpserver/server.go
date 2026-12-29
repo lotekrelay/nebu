@@ -133,7 +133,7 @@ func New(d Deps) *mcp.Server {
 		tasks:      services.NewTaskService(d.Tasks),
 		mesh:       services.NewMeshService(d.Mesh, d.Formations, d.Puller, d.Tasks, d.Store, d.Perf, d.Instances, d.Guard),
 		tools:      services.NewToolService(d.Tools, d.Mesh, d.Log),
-		voices:     services.NewVoiceService(d.Voices, d.Gateway, d.Guard),
+		voices:     services.NewVoiceService(d.Voices, d.Gateway, d.Guard, services.SpeechCapability(d.Store, d.Installs, d.Runtimes, d.Custom)),
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "nebu", Title: "Nebu", Version: d.Version, Description: "Model weights, inference runtimes, routes, and the mesh they run on"}, &mcp.ServerOptions{
 		Instructions: instructions,

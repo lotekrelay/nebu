@@ -87,13 +87,13 @@ A realtime session makes no upstream call of its own. Each leg is a request the 
 - **In search**, a hit is speech by its task (`text-to-speech`, `text-to-audio`, `audio-to-audio`), or as an `any-to-any` model tagged with one, and transcription by its task (`automatic-speech-recognition`). One filed under both is both. `sources.Kind`, `sources.HitKinds`.
 - **In a descriptor**, a checkpoint is speech when its config holds a key only a model that answers in audio has (`num_audio_codebook`, `talker_config`, `vocoder_config` and their like), or its type or class says text to speech (`pkg/speech/detect.go`). A type that says speech to text, CTC or Whisper is never speech: it is a transcription model.
 - **By its repository**, weights that say nothing of themselves (torch checkpoints, bare graphs) are speech when their source files the repository under a speech task, and a transcription model when it files the repository under transcription.
-- **By its header**, a file whose architecture a runtime names as its own is what that runtime reads of the header (`runtimes.HeaderKinder`: audio.cpp reads the tasks of the spec a GGUF carries), else that runtime's kind (`runtimes.ArchLoader`, `Registry.ArchKinds`).
+- **By its header**, a file whose architecture a runtime names as its own is what that runtime reads of the header (`runtimes.HeaderKinder`: audio.cpp reads the tasks of the spec a GGUF carries), else that runtime's kind (`Registry.ArchKinds`).
 
 There is no table of models. The descriptor keeps the config's model type as a label.
 
 ### Asking a catalog for a kind
 
-A runtime filter becomes the formats and kind the runtime serves. A catalog that filters by task is asked by the kind's tasks (`sources.KindTasks`), one listing per task merged by the sort (`hubStreams`). A runtime may also name the task and tags its models carry (`runtimes.Catalogued`), which is how the catalog lists only what nebu's own transcription decodes. The Library facet is sent as a tag, since the hub reads no `library` parameter.
+A runtime filter becomes the formats and kind the runtime serves. A catalog that filters by task is asked by the kind's tasks (`sources.KindTasks`), one listing per task merged by the sort (`hubStreams`). The Library facet is sent as a tag, since the hub reads no `library` parameter.
 
 ### Parts
 
@@ -126,12 +126,11 @@ Any model launches on any installed runtime. Whether a server loads it is the se
 | `sglang-omni` | Speech and transcription through SGLang's Omni pipelines, NVIDIA | recipe (PyPI or a ref), adopt |
 | `llamacpp` | Speech where the projector writes audio, transcription where it hears. A stored projector that writes audio loads with its model. Any other stays off until named | as before |
 | `audiocpp` | The families of audio.cpp, from GGUF and safetensors: speech, transcription and its other tasks, by the task of the launch | release, recipe, adopt |
-| `nebu-hear` | Transcription by nebu's own server: a NeMo transducer in ONNX form on ONNX Runtime | release, recipe, adopt |
 
 - **vllm-omni** (`pkg/runtimes/vllm_omni*.go`). `vllm serve <dir> --omni`, the directory named as the repository since the server resolves some pipelines by name. Launch settings are laid over the install's deploy config for the model type. What the launch serves is read from the `Supported tasks` line of its log. A 503 `unhealthy` health answer is final and restarts the instance.
 - **sglang-omni** (`pkg/runtimes/sglang_omni*.go`). `sgl-omni serve --model-path <dir>`. The server cannot bind port zero, so a launch reserves a port (`runtimes.PortNamer`).
 - **audiocpp** (`pkg/runtimes/audiocpp*.go`). The server starts a model under a family. A launch that names none takes it from the GGUF header where audio.cpp's converter wrote one, else from the install's own catalog (`model_specs/<family>.json` beside the server, which a release ships and the recipe copies): the family whose package holds the file, or the only one published in the repository. Failing that it is the family the install lists under a name the model goes by: its config's `model_type`, its architecture, its repository's name. A model that matches nothing is launched under its `model_type` as audio.cpp spells one, or with no family, and the server answers. The spec the route's traits are read from is the header's, else the catalog's. The server is given the stored file at its place in a layout of the repository, so what the family loads beside it is found. The launch form offers the families and backends the install lists (`runtimes.InstallChoices`, `ParamState.choices`). The launch itself refuses nothing.
-- **nebu-hear** (`cmd/nebu-hear`, `pkg/hear`, `pkg/asr`). A server of its own, installed as any runtime's is: opening a shared library takes the host's loader, and nebu is linked without one. A release of nebu carries the server for each platform with ONNX Runtime's library beside it, and the runtime's `release` method downloads both in one archive. The release takes the library from the wheels of ONNX Runtime's package on PyPI, each pinned by its SHA-256 (`scripts/onnxruntime`, `make hear`): 1.32.0, and 1.23.2 for macOS on Intel, the last published for it. None is published for FreeBSD, whose archive carries a note in its place. On Windows the library needs the Visual C++ runtime. No cgo: ONNX Runtime is a shared library opened at run time, and `pkg/ort` calls its C API. A launch opens the library its `library` param names, else the one the install keeps beside its server, where a release ships it and the recipe links the one it fetches from PyPI, else the one the host's packages installed, such as `/usr/lib/libonnxruntime.so`. The engine reads the decoder's state shape from the graph and decodes TDT and RNN-T exports greedily. Recordings longer than 40 seconds are cut at pauses. Non-WAV input goes through the host's `ffmpeg`.
+- **Browser transcription (`tinyasr` WebAssembly)**. Web UI dictation, voice cloning sample transcription, and live calls run `tinyasr` directly in a browser Web Worker without a server-side transcription runtime. The WASM module, Silero VAD, and requested language model (~30–38 MiB) are downloaded on first use and cached in IndexedDB. During a call using browser transcription, `/v1/realtime` runs with `turn_detection: null` and receives transcribed user turns as `conversation.item.create` + `response.create` while continuing to handle Think and Speak on the gateway.
 
 
 ## Gateway: speech
@@ -490,16 +489,15 @@ By running it, on this host, an RTX 3080 Ti:
 
 On 2026-12-03, through a scratch daemon on this host:
 
-- Recipes built: `audiocpp` (CUDA), `sglang-omni` (PyPI 0.2.0), `vllm-omni` (0.34.0), `onnxruntime`.
+- Recipes built: `audiocpp` (CUDA), `sglang-omni` (PyPI 0.2.0), `vllm-omni` (0.34.0).
 - `audiocpp`: Kokoro spoke through the gateway with its voices, languages and settings read from its header, and Moonshine transcribed it word for word. The launch form listed the install's 161 families.
 - `audiocpp` 0.9.7 with `Zyphra/ZONOS3-Mini`: `backbone-ptq` listed two parts, `zac-keep2` and `spk-encoder`, and pulled with them. It launched with `--family zonos3` taken from the install's catalog, on Vulkan, and spoke through the gateway: with a voice name it does not list, with a clip in `ref_audio`, and in a voice kept from a 9.7 second 44.1 kHz recording, which was kept at that length and rate.
 - `audiocpp` built from `main` by the recipe, the catalog copied beside the server: `Ekam/Libra-TTS` `model` listed `codec` as its required part from the family's spec, launched from `model.safetensors` with `--family libra_tts` taken from the model's own name, and spoke through the gateway as `wav` and `mp3`, its eight voices and sixteen languages listed from the spec. Release 0.9.7 has no such family and says so itself.
 - The launch form in headless Chromium: a family and a task the install does not list, typed into their fields, were taken and rendered into the command.
-- `nebu-hear`: `istupakov/parakeet-tdt-0.6b-v3-onnx` `int8` transcribed WAV and WebM as `json`, `verbose_json`, `text` and `srt`.
 - `vllm-omni`: `k2-fsa/OmniVoice` at `float16` spoke. Its settings came from the server's schema and the install's deploy config, and a request's `extra_params` reached it as members.
 - `llamacpp`: `ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF` spoke with nothing but the model named, its projector loaded and planned.
 - `sglang-omni`: `openai/whisper-tiny` launched on the GPU and transcribed, `srt` included. The install's speech request schema was probed.
-- The catalog against the live hub: a page for each of `audiocpp` and `nebu-hear`.
+- The catalog against the live hub: a page for `audiocpp`.
 - The web app in headless Chromium: the launch form, the instance panel, the voice editor and Settings, with no console errors.
 
 Not run:

@@ -74,7 +74,7 @@ func isCommit(ref string) bool {
 	return true
 }
 
-// Downloads with transfer limits, resume, and retries, reusing complete files.
+// Downloads with adaptive concurrency, resume, and retries, reusing complete files.
 func (e *Engine) download(ctx context.Context, rawURL, dest string, out io.Writer) error {
 	if info, err := os.Stat(dest); err == nil && info.Size() > 0 {
 		fmt.Fprintf(out, "using cached %s\n", filepath.Base(dest))

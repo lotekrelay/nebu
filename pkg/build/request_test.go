@@ -59,7 +59,7 @@ func TestRequestReplacesWhatTheRecipeFixes(t *testing.T) {
 	repo, main, pull := forkRepo(t)
 	srv, downloads := server(t)
 	rc := engineRecipe(srv.URL)
-	e := &Engine{Root: t.TempDir(), Jobs: 3, Sources: githubRegistry(t, srv.URL), Fetcher: transfer.New(0, 0, 0, slog.Default())}
+	e := &Engine{Root: t.TempDir(), Jobs: 3, Sources: githubRegistry(t, srv.URL), Fetcher: transfer.New(slog.Default())}
 	host := &v1.HostProfile{Os: "linux", Arch: "amd64", Facts: map[string]string{}}
 	opts := Options{
 		Repo:        repo,
@@ -160,7 +160,7 @@ func TestRequestReplacesWhatTheRecipeFixes(t *testing.T) {
 func TestPreviewedStepsBuildWhatTheRecipeBuilds(t *testing.T) {
 	srv, _ := server(t)
 	rc := engineRecipe(srv.URL)
-	e := &Engine{Root: t.TempDir(), Jobs: 3, Sources: githubRegistry(t, srv.URL), Fetcher: transfer.New(0, 0, 0, slog.Default())}
+	e := &Engine{Root: t.TempDir(), Jobs: 3, Sources: githubRegistry(t, srv.URL), Fetcher: transfer.New(slog.Default())}
 	host := &v1.HostProfile{Os: "linux", Arch: "amd64", Facts: map[string]string{}}
 	sel, err := Select(rc, host, Options{SkipPatches: []string{"optional"}})
 	if err != nil {
@@ -252,7 +252,7 @@ func TestRequestIsCheckedAtSelection(t *testing.T) {
 // A build that runs past the request's time limit is stopped
 func TestRequestTimeLimitStopsTheBuild(t *testing.T) {
 	rc := fakeRecipe{id: "slow", runtimeID: "fake", binary: "bin", timeout: time.Hour}
-	e := &Engine{Root: t.TempDir(), Fetcher: transfer.New(0, 0, 0, slog.Default())}
+	e := &Engine{Root: t.TempDir(), Fetcher: transfer.New(slog.Default())}
 	sel, err := Select(rc, &v1.HostProfile{Facts: map[string]string{}}, Options{Steps: []*v1.BuildStep{{Name: "wait", Script: "sleep 30"}}, Timeout: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)

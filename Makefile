@@ -1,7 +1,6 @@
-.PHONY: gen proto-clean proto-lint web web-install web-check prepare build build-cli cross run test lint vet staticcheck govulncheck clean dev screenshots release release-check migrate hear
+.PHONY: gen proto-clean proto-lint web web-install web-check prepare build build-cli cross run test lint vet staticcheck govulncheck clean dev screenshots release release-check migrate
 
 BIN := build/nebu
-HEARBIN := build/nebu-hear
 BUF ?= buf
 NPM ?= npm
 GORELEASER ?= goreleaser
@@ -9,11 +8,6 @@ STATICCHECK ?= go run honnef.co/go/tools/cmd/staticcheck@v0.8.2
 GOVULNCHECK ?= go run golang.org/x/vuln/cmd/govulncheck@v1.9.0
 WEB := web/nebu
 export CGO_ENABLED = 0
-
-# Without cgo, purego's stand-in for it compiles on FreeBSD only as part of the standard library.
-ifeq ($(shell go env GOOS),freebsd)
-export GOFLAGS += -gcflags=github.com/ebitengine/purego/internal/fakecgo=-std
-endif
 
 # Atlas generates migrations from internal/db/schema.sql.
 ATLAS_IMAGE := arigaio/atlas:1.3.2-community
@@ -63,10 +57,6 @@ web-check: gen web-install
 	cd $(WEB) && $(NPM) run check
 
 prepare: web
-
-hear:
-	go run ./scripts/onnxruntime
-	go build -trimpath -mod=readonly -o $(HEARBIN) ./cmd/nebu-hear
 
 # Build a static binary with the UI embedded.
 build: web
