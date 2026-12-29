@@ -34,22 +34,43 @@ func markOf(path string) mark {
 // Reloads from path on every file change seen each interval and on every kick, handing each outcome to apply until ctx ends
 func Watch(ctx context.Context, path string, interval time.Duration, kick <-chan struct{}, apply func(cfg *v1.Config, err error)) {
 	last := markOf(path)
+	var pendingEmpty mark
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
+		var kicked bool
+		var before mark
 		select {
 		case <-ctx.Done():
 			return
 		case <-kick:
-			last = markOf(path)
+			kicked = true
+			before = markOf(path)
+			pendingEmpty = mark{}
 		case <-tick.C:
 			now := markOf(path)
 			if now == last {
+				pendingEmpty = mark{}
 				continue
 			}
-			last = now
+			// A previously non-empty file seen at zero bytes is usually mid-rewrite (O_TRUNC before write).
+			// Require it to stay empty across one poll interval before applying default settings.
+			if now.file != "" && now.size == 0 && last.size > 0 && now != pendingEmpty {
+				pendingEmpty = now
+				continue
+			}
+			pendingEmpty = mark{}
+			before = now
 		}
 		cfg, err := Load(path)
+		if !kicked {
+			if after := markOf(path); after != before {
+				continue
+			}
+			last = before
+		} else {
+			last = markOf(path)
+		}
 		apply(cfg, err)
 	}
 }

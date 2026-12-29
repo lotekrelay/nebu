@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -252,6 +253,9 @@ func TestConfigReloadSwapsKeysPolicyAndLevel(t *testing.T) {
 		cancel()
 		<-done
 	})
+	// Wait until watchConfig is active and has captured the initial file mark before rewriting the file.
+	d.reloads <- struct{}{}
+	eventually(t, "the watcher started", func() bool { return strings.Count(sink.String(), "config reloaded") >= 2 })
 	if bearerStatus(t, d, "first") == http.StatusUnauthorized || bearerStatus(t, d, "second") != http.StatusUnauthorized {
 		t.Fatal("the configured key must open the gateway before any reload and an unknown one must not")
 	}
@@ -294,8 +298,8 @@ func TestConfigReloadSwapsKeysPolicyAndLevel(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 	write("gateway:\n  nonsense: 1\n")
 	eventually(t, "the refusal", func() bool { return bytes.Contains([]byte(sink.String()), []byte("config reload refused")) })
-	if bearerStatus(t, d, "second") == http.StatusUnauthorized || d.Gateway.Status().GetPolicy().GetMaxInFlight() != 7 || d.LogLevel.Level() != slog.LevelWarn {
-		t.Fatal("a refused reload must leave the running settings alone")
+	if status, mif, lvl := bearerStatus(t, d, "second"), d.Gateway.Status().GetPolicy().GetMaxInFlight(), d.LogLevel.Level(); status == http.StatusUnauthorized || mif != 7 || lvl != slog.LevelWarn {
+		t.Fatalf("a refused reload must leave the running settings alone (status=%d max_in_flight=%d level=%v)\n%s", status, mif, lvl, sink.String())
 	}
 }
 
