@@ -820,6 +820,14 @@ func (n *nebu) addResources(s *mcp.Server) {
 	read("nebu://custom-runtimes", "custom runtimes", "Declarative black-box custom runtimes loaded from the drop-in directory", func(ctx context.Context) (proto.Message, error) {
 		return msgOf(n.custom.ListCustomRuntimes(ctx, connect.NewRequest(&v1.ListCustomRuntimesRequest{})))
 	})
+	s.AddResource(&mcp.Resource{
+		URI:         "nebu://runtime-sdk",
+		Name:        "runtime SDK reference",
+		Description: "Complete Universal Runtime SDK specification: runtime.yaml schema, NEBU_* env vars, NEBU_LAUNCH_FILE, /_runtime/* bridge endpoints, /v1/realtime WebSocket protocol, and /v1/routes/{route} proxy",
+		MIMEType:    "text/markdown",
+	}, func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: "nebu://runtime-sdk", MIMEType: "text/markdown", Text: runtimeSDKDoc}}}, nil
+	})
 	n.addPoolResources(s, read)
 	n.template(s, "nebu://traces/{id}", "trace", "One gateway request with its bodies, tool calls and scheduler decision", func(ctx context.Context, req *mcp.ReadResourceRequest, id string) (proto.Message, error) {
 		return n.getTrace(ctx, req.Extra, id)

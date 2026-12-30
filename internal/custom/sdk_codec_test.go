@@ -116,3 +116,49 @@ params:
 		t.Fatalf("round-trip mismatch: %+v", rt2)
 	}
 }
+
+func TestYAMLCodecUnknownFieldNamesValidFields(t *testing.T) {
+	cases := []struct {
+		name     string
+		yaml     string
+		wantPath string
+		wantHint string
+	}{
+		{
+			name: "unknown voice id field",
+			yaml: `
+id: x
+speech:
+  enabled: true
+  voices:
+    - id: en
+      name: en
+`,
+			wantPath: `speech: voices: [0]: unknown field "id"`,
+			wantHint: "valid fields: name, label, language, gender, description",
+		},
+		{
+			name: "unknown speech default_voice field",
+			yaml: `
+id: x
+speech:
+  enabled: true
+  default_voice: en
+`,
+			wantPath: `speech: unknown field "default_voice"`,
+			wantHint: "voices_path",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseYAML([]byte(tc.yaml))
+			if err == nil {
+				t.Fatal("expected ParseYAML error")
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, tc.wantPath) || !strings.Contains(msg, tc.wantHint) {
+				t.Fatalf("got error %q, want path %q and hint %q", msg, tc.wantPath, tc.wantHint)
+			}
+		})
+	}
+}

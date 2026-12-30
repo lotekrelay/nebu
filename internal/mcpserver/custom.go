@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,32 @@ import (
 	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+//go:embed runtime_sdk.md
+var runtimeSDKDoc string
+
+type getRuntimeSDKReferenceIn struct {
+	Topic string `json:"topic,omitempty" jsonschema:"optional section filter: all (default), yaml, launch, bridge, realtime, proxy, or python"`
+}
+
+var runtimeSDKTopics = []string{"yaml", "launch", "bridge", "realtime", "proxy", "python"}
+
+func runtimeSDKSection(topic string) (string, error) {
+	t := strings.ToLower(strings.TrimSpace(topic))
+	if t == "" || t == "all" {
+		return runtimeSDKDoc, nil
+	}
+	marker := "<!-- topic:" + t + " -->"
+	start := strings.Index(runtimeSDKDoc, marker)
+	if start < 0 {
+		return "", fmt.Errorf("unknown topic %q (want all, %s)", topic, strings.Join(runtimeSDKTopics, ", "))
+	}
+	rest := runtimeSDKDoc[start+len(marker):]
+	if next := strings.Index(rest, "<!-- topic:"); next >= 0 {
+		rest = rest[:next]
+	}
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), "---")), nil
+}
 
 type listCustomRuntimesIn struct {
 	Query string `json:"query,omitempty" jsonschema:"filter by runtime id, name, description, or path"`
@@ -141,6 +168,18 @@ func formatReadFileResult(path string, data []byte, total uint64, truncated, exe
 
 func (n *nebu) addCustomTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "get_runtime_sdk_reference",
+		Description: "Returns Nebu's authoritative Universal Runtime SDK reference: complete runtime.yaml schema & enum values, Go template variables, NEBU_* env vars & NEBU_LAUNCH_FILE JSON schema, /_runtime/* loopback bridge endpoints (self, control, voices/sample, tools, gateway, blobs), /v1/realtime WebSocket JSON & binary frame protocol spoken by Nebu /chat, /v1/routes/{route} proxy contract, and a drop-in Python SDK helper. Call this BEFORE authoring or debugging any custom runtime instead of guessing fields or searching externally.",
+		Annotations: ro,
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in getRuntimeSDKReferenceIn) (*mcp.CallToolResult, any, error) {
+		doc, err := runtimeSDKSection(in.Topic)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: doc}}}, nil, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_custom_runtimes",
 		Description: "Lists all declarative black-box custom runtimes discovered from the drop-in custom directory and watched folders, with their validity conditions, spec paths, and bundle directories.",
 		Annotations: ro,
@@ -160,7 +199,7 @@ func (n *nebu) addCustomTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "put_custom_runtime",
-		Description: "Creates or updates a declarative black-box custom runtime by writing runtime.yaml into the watched custom directory and immediately registering it for launch.",
+		Description: "Creates or updates a declarative black-box custom runtime by writing runtime.yaml into the watched custom directory and immediately registering it for launch. Call get_runtime_sdk_reference first if you need exact YAML fields, /_runtime/* endpoints, or /v1/realtime event schemas.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in putCustomRuntimeIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.custom.PutCustomRuntime(ctx, connect.NewRequest(&v1.PutCustomRuntimeRequest{Id: in.ID, RawYaml: in.RawYAML}))
 		return n.as(true)(msgOf(r, err))
@@ -177,7 +216,7 @@ func (n *nebu) addCustomTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "preview_custom_runtime",
-		Description: "Validates a custom runtime YAML spec and renders a dry-run preview of its command, args, environment variables, allocated ports, and warnings without saving or launching.",
+		Description: "Validates a custom runtime YAML spec and renders a dry-run preview of its command, args, environment variables, allocated ports, and warnings without saving or launching. Call get_runtime_sdk_reference(topic=\"yaml\") for the complete strict field list instead of trial-and-error guessing.",
 		Annotations: ro,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in previewCustomRuntimeIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.custom.PreviewCustomRuntime(ctx, connect.NewRequest(&v1.PreviewCustomRuntimeRequest{

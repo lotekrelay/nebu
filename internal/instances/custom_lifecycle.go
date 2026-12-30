@@ -305,6 +305,7 @@ func (m *Manager) writeLaunchManifest(ctx context.Context, rt runtimes.Runtime, 
 		"tmp_dir":     input.TmpDir,
 		"artifacts":   input.Artifacts,
 		"params":      paramVals,
+		"devices":     scope.Devices,
 		"env":         safeEnv,
 	}
 	if len(secretKeys) > 0 {

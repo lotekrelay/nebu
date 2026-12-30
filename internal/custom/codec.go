@@ -5,6 +5,8 @@ package custom
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
@@ -71,11 +73,15 @@ func normalizeMessage(val any, md protoreflect.MessageDescriptor) (any, error) {
 	}
 	out := make(map[string]any, len(m))
 	fields := md.Fields()
-	for k, v := range m {
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		v := m[k]
 		fd := findField(fields, k)
 		if fd == nil {
-			out[k] = v
-			continue
+			valid := make([]string, 0, fields.Len())
+			for i := range fields.Len() {
+				valid = append(valid, string(fields.Get(i).Name()))
+			}
+			return nil, fmt.Errorf("unknown field %q (valid fields: %s)", k, strings.Join(valid, ", "))
 		}
 		nv, err := normalizeField(v, fd)
 		if err != nil {
@@ -186,7 +192,8 @@ func shortenEnums(val any, md protoreflect.MessageDescriptor) any {
 	}
 	out := make(map[string]any, len(m))
 	fields := md.Fields()
-	for k, v := range m {
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		v := m[k]
 		fd := findField(fields, k)
 		if fd == nil {
 			out[k] = v

@@ -1295,6 +1295,9 @@ func launchCustomSpecMode(spec *v1.CustomRuntimeSpec, declaredParams []*v1.Param
 	if in.InstanceID != "" {
 		env["NEBU_INSTANCE_ID"] = in.InstanceID
 	}
+	if spec.GetId() != "" {
+		env["NEBU_RUNTIME_ID"] = spec.GetId()
+	}
 	if in.SlotID != "" {
 		env["NEBU_SLOT_ID"] = in.SlotID
 	}

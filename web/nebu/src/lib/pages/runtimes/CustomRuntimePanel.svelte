@@ -80,7 +80,7 @@ launch:
     - "--port"
     - "{{.Port}}"
     - "-c"
-    - "{{.Param \"ctx\"}}"
+    - "{{.Params.ctx}}"
   model: required
 ports:
   - name: http
@@ -117,7 +117,7 @@ launch:
     - "--port"
     - "{{.Port}}"
     - "--workers"
-    - "{{.Param \"workers\"}}"
+    - "{{.Params.workers}}"
   workdir: "{{.StateDir}}"
   model: none
   stdin: true
@@ -252,7 +252,7 @@ launch:
   args:
     - "{{.BundleDir}}/worker.py"
     - "--route"
-    - "{{.Param \\"reviewer_route\\"}}"
+    - "{{.Params.reviewer_route}}"
   workdir: "{{.StateDir}}"
   model: none
 lifecycle:
