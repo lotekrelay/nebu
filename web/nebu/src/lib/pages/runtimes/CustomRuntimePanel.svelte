@@ -168,16 +168,91 @@ params:
 `
 		},
 		{
+			id: 'omnimodal-realtime',
+			label: 'Omnimodal Realtime Agent',
+			yaml: `id: omnimodal-agent
+name: Omnimodal Realtime Agent
+description: Full-duplex speech + vision + screen agent with native /v1/realtime, Nebu tool bridge, and embedded inspector
+launch:
+  driver: process
+  command: "{{.StateDir}}/.venv/bin/python"
+  args:
+    - "{{.BundleDir}}/server.py"
+    - "--model"
+    - "{{.ModelPath}}"
+    - "--host"
+    - "{{.Host}}"
+    - "--port"
+    - "{{.Port}}"
+  model: required
+ports:
+  - name: http
+    protocol: http
+    bind: loopback
+expose:
+  - port: http
+    model_route: true
+    wire_flavor: openai
+    auth: gateway
+capabilities: [completion, realtime, speech, vision, tools]
+input_modalities: [text, audio, image, video]
+output_modalities: [text, audio]
+realtime:
+  enabled: true
+  path: /v1/realtime
+  subprotocols: [realtime]
+  stream_envelope: true
+  voice_resolution: true
+  input_channels: [audio, camera, screen]
+  output_channels: [audio, text]
+  text_toggle: true
+  streaming_tools: true
+speech:
+  enabled: true
+  reference: true
+  sample_rate: 24000
+inject:
+  gateway: true
+  tools: true
+  nebu_tools: read_only
+  control: [host, routes, voices]
+  blobs: true
+  launch_manifest: true
+interface:
+  manifest_path: /_nebu/manifest.json
+  surfaces:
+    - id: monitor
+      label: Live Monitor
+      kind: tab
+      port: http
+      path: /monitor
+lifecycle:
+  ready:
+    port: http
+    http_path: /health
+  restart_policy: on_failure
+params:
+  - name: background_route
+    label: Background reasoning route
+    type: string
+    ref: route
+    ref_filter: completion
+    description: Optional stronger Nebu route for delegating long-running tasks
+`
+		},
+		{
 			id: 'worker',
-			label: 'Headless Worker',
-			yaml: `id: folder-worker
-name: Headless Background Worker
-description: Zero-port worker calling other nebu routes and tools via NEBU_* env
+			label: 'Agentic Worker (Route Ref + Secret)',
+			yaml: `id: agentic-worker
+name: Agentic Background Worker
+description: Model-less worker using a typed Nebu route picker, sealed secret, and runtime SDK control API
 launch:
   driver: process
   command: python3
   args:
     - "{{.BundleDir}}/worker.py"
+    - "--route"
+    - "{{.Param \\"reviewer_route\\"}}"
   workdir: "{{.StateDir}}"
   model: none
 lifecycle:
@@ -187,8 +262,21 @@ lifecycle:
 inject:
   gateway: true
   tools: true
+  nebu_tools: read_only
+  control: [routes, models, host]
   blobs: true
   launch_manifest: true
+params:
+  - name: reviewer_route
+    label: Reviewer route
+    type: string
+    ref: route
+    ref_filter: completion
+    description: Existing Nebu completion route called via NEBU_GATEWAY_URL
+  - name: api_token
+    label: External API token
+    type: secret
+    description: Stored sealed in Nebu DB and delivered via NEBU_SELF_URL/secrets
 `
 		},
 		{
@@ -434,7 +522,9 @@ lifecycle:
 			{#if !isNew && runtime}
 				<div class="badges">
 					<NeoPill size="small" tinted color="primary" label="custom" />
+					{#if runtime.spec?.realtime?.enabled}<NeoPill size="small" tinted color="success" label="realtime" />{/if}
 					{#if runtime.spec?.speech?.enabled}<NeoPill size="small" tinted color="success" label="speech" />{/if}
+					{#if runtime.spec?.transcription?.enabled}<NeoPill size="small" tinted color="success" label="transcription" />{/if}
 					{#if runtime.readOnly}<NeoPill size="small" tinted label="read-only" />{/if}
 					{#if !runtime.valid}<NeoPill size="small" tinted color="error" label="invalid" />{/if}
 				</div>

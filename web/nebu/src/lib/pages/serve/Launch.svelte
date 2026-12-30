@@ -41,6 +41,7 @@
 	let runtimeId = $state('');
 	let installId = $state('');
 	let params = $state<Record<string, string>>({ ...(init.params ?? {}) });
+	let secrets = $state<Record<string, string>>({});
 	let args = $state('');
 	let free = $state(true);
 	let span = $state<string[]>([]);
@@ -58,17 +59,18 @@
 	let maxRegression = $state(10);
 	let remote = $state(false);
 	let customRuntime = $state(false);
+	let modelRequired = $state(true);
 	let runtimesLoaded = $state(false);
 	let runtimeSelected = $state(false);
 	let running = $state(false);
 	let runError = $state('');
 
 	const title = $derived(swap ? `Swap ${slot?.name ?? ''}`.trim() : planOnly ? 'Plan a formation' : 'Launch');
-	const ready = $derived((model !== undefined || customRuntime) && runtimeSelected && (swap || planOnly || name.trim() !== '') && (!swap || canaryPercent === 0 || canarySeconds > 0));
+	const ready = $derived((model !== undefined || !modelRequired) && runtimeSelected && (swap || planOnly || name.trim() !== '') && (!swap || canaryPercent === 0 || canarySeconds > 0));
 	const missing = $derived.by(() => {
 		if (ready) return '';
 		if (!runtimesLoaded) return 'Listing runtimes';
-		if (!model && !customRuntime) return 'Pick a model or custom runtime';
+		if (!model && modelRequired) return customRuntime ? 'Pick a model for this runtime' : 'Pick a model or custom runtime';
 		if (!runtimeSelected) return 'No installed runtime runs this model';
 		if (!swap && !planOnly && name.trim() === '') return 'Name the launch';
 		return 'Set the canary step duration';
@@ -91,7 +93,9 @@
 	});
 
 	function request(): RunRequest {
-		const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== ''));
+		const clean = Object.fromEntries(
+			Object.entries({ ...params, ...secrets }).filter(([, v]) => v !== '')
+		);
 		return create(RunRequestSchema, {
 			sourceId: model?.sourceId ?? '',
 			repo: model?.repo ?? '',
@@ -170,6 +174,7 @@
 		bind:runtimeId
 		bind:installId
 		bind:params
+		bind:secrets
 		bind:args
 		bind:free
 		bind:span
@@ -186,6 +191,7 @@
 		bind:maxRegression
 		bind:remote
 		bind:customRuntime
+		bind:modelRequired
 		bind:runtimesLoaded
 		bind:runtimeSelected
 		initModel={init.model}

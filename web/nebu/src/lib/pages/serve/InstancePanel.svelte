@@ -9,7 +9,10 @@
 	import { voice } from '#lib/pages/chat/voice.svelte.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 
+	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { NeoPill } from '#lib/neo/pill/index.js';
+	import { NeoProgressBar } from '#lib/neo/progress/index.js';
+	import ArrowSquareOutIcon from 'phosphor-svelte/lib/ArrowSquareOutIcon';
 	import Bar from '#lib/ui/Bar.svelte';
 	import Collapse from '#lib/ui/Collapse.svelte';
 	import Conditions from '#lib/ui/Conditions.svelte';
@@ -82,6 +85,20 @@
 	const customInv = $derived(inv?.custom);
 	const isCustom = $derived(customInv !== undefined || runtime?.custom === true);
 	const workspaceKey = $derived(inst.slotId || inst.name || inst.id);
+	const surfaces = $derived(customInv?.surfaces ?? []);
+	const embeddedSurfaces = $derived(surfaces.filter((s) => s.kind !== 'external'));
+	const routeBase = $derived(routeName ? `/v1/routes/${encodeURIComponent(routeName)}` : '');
+	function surfaceUrl(s: { port: string; path: string }): string {
+		const base = routeName ? `/v1/routes/${encodeURIComponent(routeName)}` : `/v1/routes/${encodeURIComponent(inst.name)}`;
+		const portSeg = s.port ? `/ports/${encodeURIComponent(s.port)}` : '';
+		const p = s.path ? (s.path.startsWith('/') ? s.path : `/${s.path}`) : '/';
+		return `${base}${portSeg}${p}`;
+	}
+	const customMetricRows = $derived.by((): KeyRow[] =>
+		Object.entries(customInv?.customMetrics ?? {})
+			.sort(([a], [b]) => a.localeCompare(b))
+			.map(([k, v]) => ({ label: k, value: Number.isInteger(v) ? num(v) : v.toFixed(3), mono: true }))
+	);
 	const canRunCustom = $derived(
 		!done &&
 			isCustom &&
@@ -93,9 +110,14 @@
 				routeName !== '')
 	);
 
-	// Errors lead when any, then custom console/runner/workspace, adapters, processes and the formation
+	// Errors lead when any, then embedded surfaces, custom console/runner/workspace, adapters, processes and the formation
 	const tabs = $derived.by(() => {
 		const list = [{ id: 'overview', label: 'Overview' }];
+		if (!done && (routeName || inst.name)) {
+			for (const s of embeddedSurfaces) {
+				list.push({ id: `surface:${s.id}`, label: s.label || s.id });
+			}
+		}
 		if (!done && customInv?.stdin) list.push({ id: 'console', label: 'Console' });
 		if (canRunCustom) list.push({ id: 'runner', label: 'Runner' });
 		if (isCustom && workspaceKey) list.push({ id: 'workspace', label: 'Workspace' });
@@ -106,17 +128,28 @@
 		return inst.error || inst.triage.length ? [{ id: 'triage', label: 'Errors' }, ...list] : list;
 	});
 	const active = $derived(tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? 'overview'));
+	const activeSurface = $derived(
+		active.startsWith('surface:') ? embeddedSurfaces.find((s) => `surface:${s.id}` === active) : undefined
+	);
 
 	const rows = $derived.by((): KeyRow[] => [
 		{ label: 'model', value: modelPhrase(inst) },
 		{ label: 'runtime', value: [runtime?.name || inst.runtimeId, install ? installLabel(install) : ''].filter(Boolean).join(' ') },
 		{ label: 'endpoint', value: inst.endpoint, mono: true, copy: inst.endpoint !== '' },
+		{ label: 'route proxy', value: routeBase, mono: true, copy: routeBase !== '' },
 		{ label: 'pid', value: inst.pid ? String(inst.pid) : '', mono: true },
 		{ label: 'restarts', value: num(inst.restarts) },
 		{ label: 'context', value: inv?.contextLength ? `${num(inv.contextLength)} tokens` : '' },
 		{ label: 'quantization', value: inv?.quantization ?? '' },
 		{ label: 'accelerator', value: inv?.accelerator ?? '' },
-		{ label: 'modalities', value: inv?.modalities.join(', ') ?? '' },
+		{ label: 'capabilities', value: inv?.capabilities.join(', ') ?? '' },
+		{
+			label: 'modalities',
+			value:
+				inv?.inputModalities.length || inv?.outputModalities.length
+					? `${inv.inputModalities.join(', ') || 'any'} → ${inv.outputModalities.join(', ') || 'any'}`
+					: (inv?.modalities.join(', ') ?? '')
+		},
 		{ label: 'template', value: inst.template ? `${inst.template.source || inst.template.error}, tools ${enumLabel(ToolSupportSchema, inst.template.tools)}` : '' }
 	]);
 
@@ -368,12 +401,58 @@
 						<KeyRows
 							dense
 							rows={[
+								{ label: 'phase', value: customInv.phase },
+								{ label: 'status', value: customInv.statusMessage },
 								{ label: 'tool server', value: customInv.toolServer, mono: true, copy: customInv.toolServer !== '' },
 								{ label: 'console stdin', value: customInv.stdin ? 'enabled' : '' },
 								{ label: 'bundle dir', value: customInv.bundleDir, mono: true, copy: customInv.bundleDir !== '' },
 								{ label: 'state dir', value: customInv.stateDir, mono: true, copy: customInv.stateDir !== '' }
 							]}
 						/>
+						{#if customInv.progress > 0}
+							<div class="self-progress">
+								<span class="bar-wrap"><NeoProgressBar value={Math.min(100, customInv.progress * 100)} elevation={-1} height="6px" width="100%" color="primary" immediate /></span>
+								<span class="secondary num">{Math.round(customInv.progress * 100)}%</span>
+							</div>
+						{/if}
+						{#if customMetricRows.length}
+							<KeyRows dense rows={customMetricRows} />
+						{/if}
+						{#if inv?.protocols.length}
+							<List head={{ primary: 'Protocol', secondary: 'Path', facts: ['Transport', 'Port'] }}>
+								{#each inv.protocols as pr, i (`${pr.id}:${i}`)}
+									<ListRow
+										primary={pr.id}
+										secondary={[pr.path, pr.subprotocols.length ? `subprotocols: ${pr.subprotocols.join(', ')}` : ''].filter(Boolean).join(' · ')}
+										secondaryKind="path"
+										facts={[
+											{ value: pr.transport, mono: true },
+											{ value: pr.port || 'default', mono: true }
+										]}
+									/>
+								{/each}
+							</List>
+						{/if}
+						{#if surfaces.length}
+							<List head={{ primary: 'Surface', secondary: 'Path', facts: ['Kind'] }}>
+								{#each surfaces as s (s.id)}
+									<ListRow
+										primary={s.label || s.id}
+										secondary={surfaceUrl(s)}
+										secondaryKind="path"
+										facts={[{ value: s.kind || 'tab', mono: true }]}
+									>
+										{#snippet action()}
+											{#if s.kind === 'external'}
+												<a class="ext-link" href={surfaceUrl(s)} target="_blank" rel="noreferrer">Open</a>
+											{:else if !done}
+												<NeoButton text onclick={() => ontab(`surface:${s.id}`)}>Open tab</NeoButton>
+											{/if}
+										{/snippet}
+									</ListRow>
+								{/each}
+							</List>
+						{/if}
 						{#if customInv.ports.length}
 							<List head={{ primary: 'Port', facts: ['Protocol', 'Binding'] }}>
 								{#each customInv.ports as p (p.name)}
@@ -499,6 +578,21 @@
 				</Section>
 			{/if}
 		</Stack>
+	{:else if activeSurface}
+		<div class="surface-wrap">
+			<div class="surface-bar">
+				<code class="secondary">{surfaceUrl(activeSurface)}</code>
+				<a class="ext-link surface-open" href={surfaceUrl(activeSurface)} target="_blank" rel="noreferrer">
+					<ArrowSquareOutIcon size={14} /> Open in new tab
+				</a>
+			</div>
+			<iframe
+				class="surface-frame"
+				src={surfaceUrl(activeSurface)}
+				title={activeSurface.label || activeSurface.id}
+				sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups"
+			></iframe>
+		</div>
 	{:else if active === 'console' && !done && customInv?.stdin}
 		<CustomConsole instanceId={inst.id} name={inst.name} logsSource={logs} />
 	{:else if active === 'runner' && canRunCustom}
@@ -609,5 +703,40 @@
 	}
 	.ext-link:hover {
 		text-decoration: underline;
+	}
+	.self-progress {
+		display: flex;
+		gap: var(--nebu-space-2);
+		align-items: center;
+	}
+	.bar-wrap {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+	.surface-wrap {
+		display: flex;
+		flex-direction: column;
+		gap: var(--nebu-space-2);
+		min-height: 60vh;
+	}
+	.surface-bar {
+		display: flex;
+		gap: var(--nebu-space-2);
+		align-items: center;
+		justify-content: space-between;
+		font-size: var(--nebu-text-caption);
+	}
+	.surface-open {
+		display: inline-flex;
+		gap: 4px;
+		align-items: center;
+	}
+	.surface-frame {
+		flex: 1 1 auto;
+		width: 100%;
+		min-height: 58vh;
+		background: var(--neo-background-color);
+		border: 1px solid var(--nebu-border);
+		border-radius: var(--neo-border-radius);
 	}
 </style>

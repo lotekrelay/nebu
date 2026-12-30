@@ -3,6 +3,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -124,6 +125,11 @@ type Peers interface {
 	DropSlotOn(ctx context.Context, nodeID, formationID, file string) error
 }
 
+// PeerWebSocketDialer is optionally implemented by Peers to supply TLS and auth headers for mesh WebSocket forwarding.
+type PeerWebSocketDialer interface {
+	DialWebSocket(ctx context.Context, nodeID string) (base string, header http.Header, tlsCfg *tls.Config, err error)
+}
+
 // Waits a refused client is told to take before trying again
 type Retry struct {
 	// Requests shed by flow control or a route policy
@@ -170,6 +176,8 @@ type Config struct {
 	SchedulerCert string
 	// Limits on spoken conversations, each its default when zero
 	Realtime RealtimeLimits
+	// Directory where persistent runtime blobs survive daemon restarts; empty keeps blobs in memory only.
+	BlobDir string
 }
 
 // What bounds spoken conversations over the realtime path. Each is a bound the configuration set: one left at zero
@@ -373,7 +381,7 @@ func New(deps Deps) (*Gateway, error) {
 		rounds:     newRoundStore(),
 	}
 	g.custom = newCustomIngress(g)
-	g.bridge = newRuntimeBridge(g)
+	g.bridge = newRuntimeBridge(g, deps.Config.BlobDir)
 	for _, typ := range requestcontrol.HandoffTypes() {
 		h, err := requestcontrol.NewHandoff(typ)
 		if err != nil {

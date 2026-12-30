@@ -48,6 +48,8 @@ type Spec struct {
 	Affinity *affinity.Plan
 	// Optional callback receiving which placement controls applied when the process started.
 	OnAffinity func(affinity.Applied)
+	// Optional line scrubber applied to captured output before storing in the log ring.
+	Scrub func(string) string
 }
 
 // StdinWriter writes raw input bytes to a running process's standard input.
@@ -108,6 +110,9 @@ func (l *ProcessLauncher) Launch(ctx context.Context, spec Spec) (Handle, error)
 	}
 	_ = os.Chmod(spec.LogPath, 0o600)
 	log := NewLog(logCapacity)
+	if spec.Scrub != nil {
+		log.SetScrubber(spec.Scrub)
+	}
 	tail, err := newTailer(spec.LogPath, log)
 	if err != nil {
 		f.Close()

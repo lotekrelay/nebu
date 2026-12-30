@@ -56,6 +56,8 @@
 	import GhostIcon from 'phosphor-svelte/lib/GhostIcon';
 	import MicrophoneIcon from 'phosphor-svelte/lib/MicrophoneIcon';
 	import MicrophoneSlashIcon from 'phosphor-svelte/lib/MicrophoneSlashIcon';
+	import MonitorArrowUpIcon from 'phosphor-svelte/lib/MonitorArrowUpIcon';
+	import MonitorIcon from 'phosphor-svelte/lib/MonitorIcon';
 	import PhoneCallIcon from 'phosphor-svelte/lib/PhoneCallIcon';
 	import PhoneDisconnectIcon from 'phosphor-svelte/lib/PhoneDisconnectIcon';
 	import PaperclipIcon from 'phosphor-svelte/lib/PaperclipIcon';
@@ -64,7 +66,12 @@
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
 	import SlidersHorizontalIcon from 'phosphor-svelte/lib/SlidersHorizontalIcon';
 	import SparkleIcon from 'phosphor-svelte/lib/SparkleIcon';
+	import SpeakerHighIcon from 'phosphor-svelte/lib/SpeakerHighIcon';
+	import SpeakerSlashIcon from 'phosphor-svelte/lib/SpeakerSlashIcon';
 	import StopIcon from 'phosphor-svelte/lib/StopIcon';
+	import VideoCameraIcon from 'phosphor-svelte/lib/VideoCameraIcon';
+	import VideoCameraSlashIcon from 'phosphor-svelte/lib/VideoCameraSlashIcon';
+	import WrenchIcon from 'phosphor-svelte/lib/WrenchIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 
 	let { id = '' }: { id?: string } = $props();
@@ -293,6 +300,47 @@
 	const anyReady = $derived(models.some((m) => m.ready && !voiceOnly(m)));
 	const canSend = $derived((text.trim() !== '' || (!media && attachments.length > 0)) && unread.length === 0 && !recorder.on && !hearing && session.model !== '' && !session.busy && !session.opening);
 	const isRealtime = $derived(current?.capabilities.includes('realtime') ?? false);
+	const realtimeInfo = $derived(current?.inventory.realtime);
+	const canVideoCall = $derived.by(() => {
+		if (!isRealtime) return false;
+		const ch = realtimeInfo?.input_channels ?? [];
+		const mods = current?.inventory.input_modalities ?? [];
+		if (ch.length > 0) {
+			return ch.some((c) => c === 'camera' || c === 'screen' || c === 'video' || c === 'image' || c.startsWith('image/') || c.startsWith('video/'));
+		}
+		if (mods.length > 0) {
+			return mods.includes('video') || mods.includes('image');
+		}
+		return true;
+	});
+	let pipHidden = $state(false);
+	function attachStream(node: HTMLVideoElement, stream: MediaStream | null) {
+		node.srcObject = stream;
+		return {
+			update(next: MediaStream | null) {
+				node.srcObject = next;
+			},
+			destroy() {
+				node.srcObject = null;
+			}
+		};
+	}
+	async function toggleCamera() {
+		try {
+			await call.toggleCamera();
+			pipHidden = false;
+		} catch (err) {
+			toast.error('Camera unavailable', reason(err));
+		}
+	}
+	async function toggleScreen() {
+		try {
+			await call.toggleScreen();
+			pipHidden = false;
+		} catch (err) {
+			toast.error('Screen share failed', reason(err));
+		}
+	}
 	// What a call still lacks, empty once the model can be talked with: realtime models speak and hear on their own,
 	// while standard chat models need a speech route (transcription runs locally in the browser with tinyasr)
 	const callNeeds = $derived.by(() => {
@@ -351,6 +399,7 @@
 			? [
 					contextMax ? `${num(contextMax)} tokens of context` : '',
 					current.inventory.quantization,
+					isRealtime ? 'realtime duplex' : '',
 					...(current.inventory.modalities ?? []).map((m) => modalityLabels[m] ?? '')
 				].filter(Boolean)
 			: []
@@ -413,14 +462,23 @@
 		calling = true;
 		callModel = session.model;
 		const system = session.settings.system.trim();
-		const speakRoute = voice.effectiveSpeech;
+		const speakRoute = isRealtime ? '' : voice.effectiveSpeech;
+		const pickedVoice = isRealtime
+			? voice.realtimeVoiceFor(session.model) || voice.voice || (voice.effectiveSpeech ? voice.spokenFor(voice.effectiveSpeech) : '')
+			: speakRoute
+				? voice.spokenFor(speakRoute)
+				: '';
+		const subprotocols = realtimeInfo?.subprotocols?.length
+			? ['realtime', ...realtimeInfo.subprotocols.filter((s) => s !== 'realtime')]
+			: ['realtime'];
 		try {
 			await call.start(
 				{
 					model: session.model,
-					voice: speakRoute ? voice.spokenFor(speakRoute) : '',
+					voice: pickedVoice,
 					speak: speakRoute,
-					listen: serverTranscriber,
+					listen: isRealtime ? '' : serverTranscriber,
+					subprotocols,
 					browserListen: !isRealtime && !serverTranscriber,
 					language: voice.listenLang,
 					instructions: system ? `${system}\n\n${spokenHint}` : '',
@@ -439,9 +497,21 @@
 							if (!session.ghost) conversations.refresh();
 						});
 					},
+					artifact: (art) => {
+						pinned = true;
+						void session.attachArtifact(art).then(() => {
+							if (!session.ghost) conversations.refresh();
+						});
+					},
+					toolEvent: (ev) => {
+						void session.recordCallTool(ev).then(() => {
+							if (!session.ghost) conversations.refresh();
+						});
+					},
 					failed: (message) => toast.error('Call', message),
 					ended: () => {
 						callModel = '';
+						pipHidden = false;
 						session.voicing();
 						focusBox();
 					}
@@ -776,6 +846,8 @@
 			{userFallback}
 			{assistantFallback}
 			readsAudio={reads.audio}
+			{isRealtime}
+			modelName={session.model}
 			ghost={session.ghost}
 			onchange={onSettingsChange}
 		/>
@@ -911,6 +983,9 @@
 				<span class="ring" class:theirs={call.phase === 'speaking'} style:--level={call.muted && call.phase !== 'speaking' ? 0 : call.level} aria-hidden="true"></span>
 				<span>{call.loadingNote || phaseLabel[call.phase]}</span>
 				{#if !call.loadingNote}<span class="num">{clock(call.seconds)}</span>{/if}
+				{#if call.metrics?.unit_ms !== undefined}
+					<span class="call-metric num" title="Per-unit duplex latency">{Math.round(call.metrics.unit_ms)} ms/u</span>
+				{/if}
 				<span class="secondary">
 					{#if call.loadingNote}
 						Cached in this browser after first download
@@ -929,10 +1004,58 @@
 						<NeoButton text aria-pressed={call.muted} onclick={() => (call.muted = !call.muted)}>
 							{#snippet icon()}{#if call.muted}<MicrophoneSlashIcon size={16} />{:else}<MicrophoneIcon size={16} />{/if}{/snippet}{call.muted ? 'Unmute' : 'Mute'}
 						</NeoButton>
+						{#if canVideoCall}
+							<NeoButton text aria-pressed={call.cameraOn} color={call.cameraOn ? 'primary' : undefined} onclick={toggleCamera}>
+								{#snippet icon()}{#if call.cameraOn}<VideoCameraIcon size={16} weight="fill" />{:else}<VideoCameraSlashIcon size={16} />{/if}{/snippet}Camera
+							</NeoButton>
+							<NeoButton text aria-pressed={call.screenOn} color={call.screenOn ? 'primary' : undefined} onclick={toggleScreen}>
+								{#snippet icon()}{#if call.screenOn}<MonitorArrowUpIcon size={16} weight="fill" />{:else}<MonitorIcon size={16} />{/if}{/snippet}Screen
+							</NeoButton>
+						{/if}
+						{#if isRealtime}
+							<NeoButton text aria-pressed={!call.spoken} onclick={() => call.setSpoken(!call.spoken)} title={call.spoken ? 'Switch to text-only replies' : 'Switch to spoken audio replies'}>
+								{#snippet icon()}{#if call.spoken}<SpeakerHighIcon size={16} />{:else}<SpeakerSlashIcon size={16} />{/if}{/snippet}{call.spoken ? 'Spoken' : 'Text only'}
+							</NeoButton>
+						{/if}
 					{/if}
 					<NeoButton text color="error" onclick={() => call.end()}>{#snippet icon()}<PhoneDisconnectIcon size={16} weight="fill" />{/snippet}Hang up</NeoButton>
 				</span>
 			</div>
+			{#if call.videoStream}
+				<div class="pip-row">
+					{#if !pipHidden}
+						<video class="pip-video" use:attachStream={call.videoStream} muted autoplay playsinline></video>
+					{/if}
+					<span class="secondary">{call.screenOn ? 'Sharing screen' : 'Camera live'}</span>
+					<NeoButton text onclick={() => (pipHidden = !pipHidden)}>{pipHidden ? 'Show preview' : 'Hide preview'}</NeoButton>
+				</div>
+			{/if}
+			{#if call.toolCalls.length}
+				<div class="call-tools">
+					{#each call.toolCalls as tc (tc.id)}
+						{#if tc.status === 'approval_required'}
+							<div class="call-approve">
+								<span class="call-approve-head">
+									<WrenchIcon size={14} />
+									<strong>{tc.name}</strong>
+									{#if tc.arguments}<code class="call-args">{tc.arguments}</code>{/if}
+								</span>
+								<span class="call-approve-acts">
+									<NeoButton text onclick={() => call.approveTool(tc.id, false)}>Deny</NeoButton>
+									<NeoButton text color="primary" onclick={() => call.approveTool(tc.id, true)}>Run</NeoButton>
+								</span>
+							</div>
+						{:else}
+							<NeoPill
+								size="small"
+								tinted
+								color={tc.status === 'failed' || tc.status === 'denied' ? 'error' : tc.status === 'completed' ? 'success' : 'primary'}
+								label={tc.tookMs ? `${tc.name} (${tc.tookMs} ms)` : tc.status === 'running' ? `${tc.name}…` : tc.name}
+							/>
+						{/if}
+					{/each}
+				</div>
+			{/if}
 		{/if}
 		{#if recorder.on || hearing}
 			<div class="rec" role="status">
@@ -1285,6 +1408,65 @@
 		box-shadow: 0 0 0 calc(var(--level, 0) * 9px) color-mix(in srgb, var(--neo-color-success) 30%, transparent);
 	}
 	.recacts {
+		display: inline-flex;
+		flex-wrap: wrap;
+		gap: var(--nebu-space-1);
+		margin-left: auto;
+	}
+	.call-metric {
+		padding: 1px 6px;
+		font-size: var(--nebu-text-caption);
+		color: var(--nebu-text-muted);
+		border: 1px solid var(--nebu-border);
+		border-radius: 999px;
+	}
+	.pip-row {
+		display: flex;
+		gap: var(--nebu-space-2);
+		align-items: center;
+		font-size: var(--nebu-text-caption);
+	}
+	.pip-video {
+		width: 112px;
+		height: 64px;
+		object-fit: cover;
+		background: #000;
+		border: 1px solid var(--nebu-border);
+		border-radius: var(--neo-border-radius);
+	}
+	.call-tools {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--nebu-space-1);
+		align-items: center;
+	}
+	.call-approve {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--nebu-space-2);
+		align-items: center;
+		width: 100%;
+		padding: 4px var(--nebu-space-2);
+		font-size: var(--nebu-text-caption);
+		background: color-mix(in srgb, var(--neo-color-warning) 10%, transparent);
+		border: 1px solid color-mix(in srgb, var(--neo-color-warning) 35%, transparent);
+		border-radius: var(--neo-border-radius);
+	}
+	.call-approve-head {
+		display: inline-flex;
+		flex: 1 1 auto;
+		gap: var(--nebu-space-1);
+		align-items: center;
+		min-width: 0;
+	}
+	.call-args {
+		overflow: hidden;
+		font-family: var(--nebu-font-mono);
+		color: var(--nebu-text-muted);
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.call-approve-acts {
 		display: inline-flex;
 		gap: var(--nebu-space-1);
 		margin-left: auto;

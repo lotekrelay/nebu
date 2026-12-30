@@ -112,6 +112,11 @@ func Unsettled(ctx context.Context) context.Context {
 
 func unsettled(ctx context.Context) bool { v, _ := ctx.Value(unsettledKey{}).(bool); return v }
 
+// Optional interface implemented by Slots to decrypt sealed secret params at launch time.
+type SecretSlots interface {
+	SlotSecrets(ctx context.Context, slotID string) (map[string]string, error)
+}
+
 // Slot manager interface for bound instances
 type Slots interface {
 	Reservation(ctx context.Context, slotID string) (*Reservation, error)
@@ -180,6 +185,8 @@ type Manager struct {
 	// Mints outbound runtime bridge environment variables (NEBU_RUNTIME_TOKEN, NEBU_GATEWAY_URL, NEBU_TOOLS_*, NEBU_BLOBS_URL)
 	// and returns a revoke callback invoked when the instance stops.
 	RuntimeEnv func(ctx context.Context, rec *v1.Instance, spec *v1.CustomRuntimeSpec) (env map[string]string, revoke func())
+	// Resolves PARAM_REF_* parameter values into structured objects for NEBU_LAUNCH_FILE manifests.
+	ResolveRefs func(ctx context.Context, params []*v1.Param, values map[string]string) map[string]any
 	// Called when a custom runtime instance becomes ready to register dynamic HTTP/L4 exposures and discover
 	// inbound MCP/OpenAPI/declarative operations.
 	OnCustomReady func(ctx context.Context, rec *v1.Instance, spec *v1.CustomRuntimeSpec, ports map[string]int) ([]*v1.CustomExposureStatus, []*v1.CustomOperationInfo, error)
@@ -228,6 +235,8 @@ type prepared struct {
 	role runtimes.Role
 	// Takes and restores the process image once ready, nil when the request asks for no snapshot
 	snapshot *snapshot.Snapshotter
+	// Decrypted secret parameter values kept in memory only for launch env injection and /_runtime/self/secrets.
+	secrets map[string]string
 	// The request generation these inputs were resolved for
 	generation uint64
 }
@@ -580,6 +589,34 @@ func (m *Manager) prepareInputs(ctx context.Context, req *v1.RunRequest, self st
 			return nil, err
 		}
 	}
+	// Extract PARAM_TYPE_SECRET values into memory-only p.secrets so they never persist in req/slot params.
+	secretNames := runtimes.SecretParamNames(rt)
+	secrets := map[string]string{}
+	if res != nil && res.SlotID != "" {
+		if ss, ok := m.Slots.(SecretSlots); ok {
+			if slotSec, serr := ss.SlotSecrets(ctx, res.SlotID); serr == nil {
+				for k, v := range slotSec {
+					if v != "" {
+						secrets[k] = v
+					}
+				}
+			}
+		}
+	}
+	rawReqParams := req.GetParams()
+	if len(secretNames) > 0 && len(rawReqParams) > 0 {
+		cleanReq := make(map[string]string, len(rawReqParams))
+		for k, v := range rawReqParams {
+			if secretNames[k] {
+				if v != "" && v != redact.Placeholder {
+					secrets[k] = v
+				}
+				continue
+			}
+			cleanReq[k] = v
+		}
+		req.Params = cleanReq
+	}
 	// Request params override slot params over the runtime's defaults, an exact request leaving the slot's out, and stored groups named by path params resolve to files
 	resolveModels := append([]*v1.StoredModel{}, companions...)
 	if stored != nil {
@@ -612,7 +649,7 @@ func (m *Manager) prepareInputs(ctx context.Context, req *v1.RunRequest, self st
 			return nil, err
 		}
 	}
-	p := &prepared{req: req, stored: stored, rt: rt, install: install, name: name, descriptor: descriptor, profile: profile, planned: planProfile, res: res, params: params, layered: layered}
+	p := &prepared{req: req, stored: stored, rt: rt, install: install, name: name, descriptor: descriptor, profile: profile, planned: planProfile, res: res, params: params, layered: layered, secrets: secrets}
 	p.companions = companions
 	return p, nil
 }

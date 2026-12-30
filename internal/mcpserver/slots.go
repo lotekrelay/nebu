@@ -73,6 +73,7 @@ type slotIn struct {
 	RuntimeID     *string           `json:"runtime_id,omitempty" jsonschema:"runtime for every launch in the slot"`
 	InstallID     *string           `json:"install_id,omitempty" jsonschema:"install for every launch in the slot"`
 	Params        map[string]string `json:"params,omitempty" jsonschema:"Runtime parameters such as n_ctx and server environment variables as env.NAME. Supplied values update saved settings. Omitted settings are preserved. An empty value removes a setting."`
+	Secrets       map[string]string `json:"secrets,omitempty" jsonschema:"Sealed secret parameters (for params with type: secret). Encrypted at rest in Nebu DB, never returned in slot listings or logs, and delivered to the runtime via NEBU_SELF_URL/secrets. Omitted secrets are preserved on update."`
 	ResetParams   bool              `json:"reset_params,omitempty" jsonschema:"Clear saved parameters before applying the supplied values"`
 	Args          *string           `json:"args,omitempty" jsonschema:"extra arguments for the runtime's server command"`
 	Placement     string            `json:"placement,omitempty" jsonschema:"auto, device, or host"`
@@ -94,7 +95,8 @@ type updateSlotIn struct {
 	ID   string `json:"id" jsonschema:"slot id or name"`
 	Name string `json:"name,omitempty" jsonschema:"new name"`
 	slotIn
-	Relaunch bool `json:"relaunch,omitempty" jsonschema:"launch the slot's model again with the new settings now, in place of waiting for its next launch"`
+	ClearSecrets []string `json:"clear_secrets,omitempty" jsonschema:"Names of sealed secret parameters to delete from the slot"`
+	Relaunch     bool     `json:"relaunch,omitempty" jsonschema:"launch the slot's model again with the new settings now, in place of waiting for its next launch"`
 }
 
 type relaunchSlotIn struct {
@@ -201,7 +203,7 @@ func (n *nebu) addSlotTools(s *mcp.Server) {
 		if err := in.over(slot); err != nil {
 			return nil, nil, err
 		}
-		req, err := checked(&v1.CreateSlotRequest{Name: in.Name, Description: slot.GetDescription(), DeviceIds: slot.GetDeviceIds(), RuntimeId: slot.GetRuntimeId(), InstallId: slot.GetInstallId(), Params: slot.GetParams(), Args: slot.GetArgs(), Placement: slot.GetPlacement(), Affinity: slot.GetAffinity(), PoolBytes: slot.GetPoolBytes(), Policy: slot.GetPolicy(), Profile: slot.GetProfile(), Aliases: slot.GetAliases()})
+		req, err := checked(&v1.CreateSlotRequest{Name: in.Name, Description: slot.GetDescription(), DeviceIds: slot.GetDeviceIds(), RuntimeId: slot.GetRuntimeId(), InstallId: slot.GetInstallId(), Params: slot.GetParams(), Secrets: in.Secrets, Args: slot.GetArgs(), Placement: slot.GetPlacement(), Affinity: slot.GetAffinity(), PoolBytes: slot.GetPoolBytes(), Policy: slot.GetPolicy(), Profile: slot.GetProfile(), Aliases: slot.GetAliases()})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -221,7 +223,7 @@ func (n *nebu) addSlotTools(s *mcp.Server) {
 		if err := in.over(slot); err != nil {
 			return nil, nil, err
 		}
-		req, err := checked(&v1.UpdateSlotRequest{Id: slot.GetId(), Name: in.Name, Description: slot.GetDescription(), DeviceIds: slot.GetDeviceIds(), MemoryBytes: slot.GetMemoryBytes(), RuntimeId: slot.GetRuntimeId(), InstallId: slot.GetInstallId(), Params: slot.GetParams(), Args: slot.GetArgs(), Placement: slot.GetPlacement(), Affinity: slot.GetAffinity(), PoolBytes: slot.GetPoolBytes(), Policy: slot.GetPolicy(), Profile: slot.GetProfile(), Aliases: slot.GetAliases()})
+		req, err := checked(&v1.UpdateSlotRequest{Id: slot.GetId(), Name: in.Name, Description: slot.GetDescription(), DeviceIds: slot.GetDeviceIds(), MemoryBytes: slot.GetMemoryBytes(), RuntimeId: slot.GetRuntimeId(), InstallId: slot.GetInstallId(), Params: slot.GetParams(), Secrets: in.Secrets, ClearSecrets: in.ClearSecrets, Args: slot.GetArgs(), Placement: slot.GetPlacement(), Affinity: slot.GetAffinity(), PoolBytes: slot.GetPoolBytes(), Policy: slot.GetPolicy(), Profile: slot.GetProfile(), Aliases: slot.GetAliases()})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -251,7 +253,7 @@ func (n *nebu) relaunch(ctx context.Context, id string, drainFirst bool) (proto.
 		return nil, err
 	}
 	slot, held := cur.Msg.GetSlot(), cur.Msg.GetSlot().GetRequest()
-	if held.GetRepo() == "" {
+	if held.GetRepo() == "" && held.GetRuntimeId() == "" {
 		return nil, fmt.Errorf("slot %s holds no model to launch, run one in it with run_model", slot.GetName())
 	}
 	live := slot.GetFormationId() != "" || cur.Msg.GetInstance() != nil && !instances.Terminal(cur.Msg.GetInstance().GetState())

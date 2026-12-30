@@ -99,6 +99,8 @@ func (g *Gateway) Mount(mux *http.ServeMux) {
 	mux.Handle(chat.OpenAIVideos, traced(g.cors(g.auth(g.videoRoot))))
 	mux.Handle(chat.OpenAIVideos+"/", traced(g.cors(g.auth(g.video))))
 	mux.Handle(sdcppPrefix, traced(g.cors(g.auth(g.serve))))
+	mux.Handle(routesProxyPrefix, traced(g.cors(g.socketAuth(g.auth(g.serveRouteProxy)))))
+	mux.Handle(blobsGatewayPath, traced(g.cors(g.auth(g.serveGatewayBlob))))
 	mux.Handle(runtimePrefix, g.RuntimeBridgeHandler())
 }
 
@@ -137,7 +139,7 @@ func (g *Gateway) cors(next http.HandlerFunc) http.HandlerFunc {
 		if origin != "" && g.originAllowed(origin) {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", origin)
-			h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS")
 			if g.credentialed(origin, r) {
 				h.Set("Access-Control-Allow-Credentials", "true")
 			}

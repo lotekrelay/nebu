@@ -16,7 +16,10 @@ import (
 const subscriberBuffer = 256
 
 // Kinds whose every event is a record of its own, never a later state of an earlier one
-var appendOnly = map[v1.EventKind]bool{v1.EventKind_EVENT_KIND_BOT_ACTIVITY: true}
+var appendOnly = map[v1.EventKind]bool{
+	v1.EventKind_EVENT_KIND_BOT_ACTIVITY:         true,
+	v1.EventKind_EVENT_KIND_RUNTIME_NOTIFICATION: true,
+}
 
 // Fans events out to subscribers, each behind a bounded queue
 type Bus struct {

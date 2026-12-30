@@ -111,6 +111,7 @@ type instance struct {
 	customHosts   map[string]string
 	customWorkDir string
 	customEnv     map[string]string
+	customSecrets map[string]string
 	customRevoke  func()
 }
 

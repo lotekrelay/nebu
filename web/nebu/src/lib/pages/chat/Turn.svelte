@@ -3,7 +3,7 @@
 	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { NeoCheckbox, NeoTextarea } from '#lib/neo/inputs/index.js';
 	import { NeoSkeletonText } from '#lib/neo/skeletons/index.js';
-	import { date, ms, num, plural, shortId, tokensPerSecond } from '#lib/format.js';
+	import { bytes, date, ms, num, plural, shortId, tokensPerSecond } from '#lib/format.js';
 	import type { ChatTurn } from '#lib/proto/nebu/v1/chat_pb.js';
 	import type { TraceToolCall } from '#lib/proto/nebu/v1/gateway_pb.js';
 	import type { ChatSession, PendingCall } from '#lib/pages/chat/chat.svelte.js';
@@ -21,6 +21,7 @@
 	import Stack from '#lib/ui/layout/Stack.svelte';
 	import type { DotShape, Lamp } from '#lib/ui/status.js';
 	import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwiseIcon';
+	import FileArrowDownIcon from 'phosphor-svelte/lib/FileArrowDownIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import SparkleIcon from 'phosphor-svelte/lib/SparkleIcon';
 	import SpeakerHighIcon from 'phosphor-svelte/lib/SpeakerHighIcon';
@@ -138,6 +139,27 @@
 			return s;
 		}
 	}
+
+	function inlineText(url: string, mediaType: string): string | undefined {
+		if (!url.startsWith('data:')) return undefined;
+		const mt = mediaType.toLowerCase();
+		if (!mt.startsWith('text/') && mt !== 'application/json') return undefined;
+		const idx = url.indexOf(',');
+		if (idx < 0) return undefined;
+		const head = url.slice(0, idx);
+		const body = url.slice(idx + 1);
+		try {
+			const raw = head.includes(';base64') ? atob(body) : decodeURIComponent(body);
+			return mt === 'application/json' ? pretty(raw) : raw;
+		} catch {
+			return undefined;
+		}
+	}
+
+	function isHtmlWidget(mediaType: string): boolean {
+		const mt = mediaType.toLowerCase().split(';')[0]?.trim() ?? '';
+		return mt === 'text/html' || mt === 'application/xhtml+xml';
+	}
 </script>
 
 {#snippet statsView()}
@@ -201,8 +223,36 @@
 							<video class="video" src={url} controls><track kind="captions" /></video>
 						{:else if f.mediaType.startsWith('audio/')}
 							<audio class="clip" src={url} controls title={f.name}></audio>
-						{:else}
+						{:else if f.mediaType.startsWith('image/')}
 							<img class="made" src={url} alt={f.name} />
+						{:else if isHtmlWidget(f.mediaType)}
+							{@const htmlDoc = inlineText(url, f.mediaType)}
+							<div class="artifact widget">
+								<div class="artifact-head">
+									<FileArrowDownIcon size={16} />
+									<span class="artifact-name">{f.name || 'Interactive widget'}</span>
+									<span class="artifact-meta secondary">sandboxed HTML</span>
+									<a class="artifact-link" href={url} download={f.name || 'widget.html'} target="_blank" rel="noreferrer">Download</a>
+								</div>
+								{#if htmlDoc !== undefined}
+									<iframe class="widget-frame" title={f.name || 'Interactive widget'} sandbox="allow-scripts allow-forms" srcdoc={htmlDoc}></iframe>
+								{:else}
+									<iframe class="widget-frame" title={f.name || 'Interactive widget'} sandbox="allow-scripts allow-forms" src={url}></iframe>
+								{/if}
+							</div>
+						{:else}
+							{@const preview = inlineText(url, f.mediaType)}
+							<div class="artifact">
+								<div class="artifact-head">
+									<FileArrowDownIcon size={16} />
+									<span class="artifact-name">{f.name || 'artifact'}</span>
+									<span class="artifact-meta secondary">{f.mediaType}{f.sizeBytes ? ` · ${bytes(f.sizeBytes)}` : ''}</span>
+									<a class="artifact-link" href={url} download={f.name || 'artifact'} target="_blank" rel="noreferrer">Download</a>
+								</div>
+								{#if preview}
+									<Screen padding={8} maxHeight="14rem"><div class="lines">{preview}</div></Screen>
+								{/if}
+							</div>
 						{/if}
 					{/each}
 				</Row>
@@ -506,6 +556,49 @@
 	.lines {
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
+	}
+	.artifact {
+		display: flex;
+		flex-direction: column;
+		gap: var(--nebu-space-2);
+		width: 100%;
+		max-width: 34rem;
+		padding: var(--nebu-space-2) var(--nebu-space-3);
+		border: 1px solid var(--nebu-border);
+		border-radius: var(--neo-border-radius);
+	}
+	.artifact-head {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--nebu-space-2);
+		align-items: center;
+		font-size: var(--nebu-text-secondary);
+	}
+	.artifact-name {
+		font-weight: 500;
+		overflow-wrap: anywhere;
+	}
+	.artifact-meta {
+		font-size: var(--nebu-text-caption);
+	}
+	.artifact-link {
+		margin-left: auto;
+		font-size: var(--nebu-text-caption);
+		color: var(--neo-color-primary);
+		text-decoration: none;
+	}
+	.artifact-link:hover {
+		text-decoration: underline;
+	}
+	.widget {
+		max-width: 100%;
+	}
+	.widget-frame {
+		width: 100%;
+		min-height: 280px;
+		background: #fff;
+		border: 1px solid var(--nebu-border);
+		border-radius: var(--neo-border-radius);
 	}
 	.calls {
 		--nebu-row-inset: var(--nebu-space-3);

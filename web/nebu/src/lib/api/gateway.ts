@@ -47,11 +47,53 @@ export type StreamEvent =
 	| { type: 'stop'; reason: string }
 	| { type: 'trace'; id: string };
 
+export type ProtocolEndpointEntry = {
+	id: string;
+	transport: string;
+	port?: string;
+	path?: string;
+	subprotocols?: string[];
+	mime_types?: string[];
+	features?: unknown;
+};
+
+export type CustomSurfaceEntry = {
+	id: string;
+	label: string;
+	kind: string;
+	port?: string;
+	path: string;
+	icon?: string;
+};
+
+export type RealtimeInfo = {
+	path?: string;
+	subprotocols?: string[];
+	stream_envelope?: boolean;
+	voice_resolution?: boolean;
+	input_channels?: string[];
+	output_channels?: string[];
+	text_toggle?: boolean;
+	streaming_tools?: boolean;
+};
+
 export type ModelEntry = {
 	id: string;
 	ready: boolean;
 	capabilities: string[];
-	inventory: { context_length: number; quantization: string; accelerator: string; modalities: string[]; throughput_class: string };
+	route_base?: string;
+	protocols?: ProtocolEndpointEntry[];
+	surfaces?: CustomSurfaceEntry[];
+	inventory: {
+		context_length: number;
+		quantization: string;
+		accelerator: string;
+		modalities: string[];
+		input_modalities?: string[];
+		output_modalities?: string[];
+		throughput_class: string;
+		realtime?: RealtimeInfo;
+	};
 	// The reasoning effort levels the model takes, highest first, the level its provider lists as its default, its provider's word on a level, and whether thinking toggles on and off. Absent for a model that takes neither
 	reasoning?: { supported_efforts?: string[]; default_effort?: string; descriptions?: Record<string, string>; toggle?: boolean };
 	// What a model that makes images or videos takes to work from beside a prompt, image, video and audio, for each of the two it makes. Absent for any other model

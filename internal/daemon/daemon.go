@@ -82,6 +82,8 @@ const (
 	idleTimeout = 2 * time.Minute
 	// Seals single sign-on cookies, kept in the data directory
 	sessionKeyFile = "session.key"
+	// Seals slot secrets at rest, kept in the data directory
+	secretsKeyFile = "secrets.key"
 	// The service name spans are exported under
 	serviceName = "nebu"
 	// How often queued gateway requests are placed again without a release, and the longest wait for a sample before admission
@@ -384,7 +386,11 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 		Events:       bus,
 		Log:          log,
 	}
-	d.Slots = &slots.Manager{DB: d.DB, Instances: d.Instances, Registrar: d.Pools, Routes: d.Pools, Tasks: d.Tasks, Host: prober, Events: bus, Log: log}
+	sealer, err := db.OpenSealer(filepath.Join(cfg.GetDataDir(), secretsKeyFile))
+	if err != nil {
+		return nil, fmt.Errorf("secrets key: %w", err)
+	}
+	d.Slots = &slots.Manager{DB: d.DB, Instances: d.Instances, Registrar: d.Pools, Routes: d.Pools, Tasks: d.Tasks, Host: prober, Events: bus, Sealer: sealer, Log: log}
 	d.Custom.InUse = d.customRuntimeUsers
 	if err = d.Slots.Load(context.Background()); err != nil {
 		return nil, err
@@ -634,6 +640,7 @@ func (d *Daemon) openGateway(rts *runtimes.Registry, bus *events.Bus) error {
 			Keys:         gw.GetApiKeys(),
 			Origins:      gw.GetCorsOrigins(),
 			Policy:       gw.GetPolicy(),
+			BlobDir:      filepath.Join(d.Config.GetDataDir(), "runtime-blobs"),
 			OutputTokens: int(gw.GetDefaultOutputTokens()),
 			Flow: flowcontrol.Config{
 				QueueCapacity:  int(fc.GetQueueCapacity()),
@@ -662,6 +669,7 @@ func (d *Daemon) openGateway(rts *runtimes.Registry, bus *events.Bus) error {
 	d.Instances.InFlight, d.Instances.Dispatched = d.Gateway.InFlight, d.Gateway.Dispatched
 	d.Instances.Load = instances.ScrapedLoad(d.Pools.Store(), d.Pools.Sampler(), time.Duration(fc.GetMetricsStalenessMs())*time.Millisecond)
 	d.Instances.RuntimeEnv = d.mintCustomRuntimeEnv
+	d.Instances.ResolveRefs = d.resolveCustomParamRefs
 	d.Instances.OnCustomReady = d.onCustomReady
 	d.Instances.OnCustomStop = d.onCustomStop
 	d.Slots.Outcomes = d.Gateway
@@ -720,6 +728,10 @@ func (d *Daemon) openHandlers(fmts *formats.Registry, rts *runtimes.Registry, re
 	}
 	mcpSrv := mcpserver.New(mcpserver.Deps{Host: d.Host, Doctor: d.Doctor, Sources: d.Sources, Inspector: d.Inspector, Formats: fmts, Runtimes: rts, Custom: d.Custom, Store: d.Store, Puller: d.Puller, Tasks: d.Tasks, Installs: d.Installs, Instances: d.Instances, Slots: d.Slots, Benchmarks: d.Benchmarks, Pools: d.Pools, Gateway: d.Gateway, Mesh: d.Mesh, Formations: d.Formations, Perf: d.Perf, Guard: d.Guard, Credentials: d.Credentials, Tools: d.Tools, Voices: d.Voices, Events: bus, Version: Version, Log: d.Log})
 	deps.MCP = mcpserver.HandlerFor(mcpSrv, d.Guard.Enabled(), d.Log)
+	if d.Gateway != nil {
+		d.Gateway.SetRuntimeControl(newDaemonRuntimeControl(d))
+		d.Gateway.SetNebuTools(newDaemonNebuTools(d.base, mcpSrv, d.Log))
+	}
 	d.Morpheus = morpheus.New(morpheus.Deps{
 		DB:        d.DB,
 		Events:    bus,

@@ -631,13 +631,23 @@ func (g *Gateway) realtime(w http.ResponseWriter, r *http.Request) {
 	s.run(r)
 }
 
+// liveConversation is implemented by both gateway-orchestrated (rtSession) and native spliced realtime sessions.
+type liveConversation interface {
+	drainClose()
+}
+
+func (s *rtSession) drainClose() {
+	s.draining.Store(true)
+	s.fail("", &rtError{kind: "server_error", code: "server_stopping", message: "the gateway is stopping, connect again in a moment"})
+	s.end("the gateway is stopping")
+}
+
 // Ends every spoken conversation as the gateway stops, which a server shutting down leaves open otherwise
 func (g *Gateway) closeConversations() {
 	g.conversations.Range(func(_, v any) bool {
-		s := v.(*rtSession)
-		s.draining.Store(true)
-		s.fail("", &rtError{kind: "server_error", code: "server_stopping", message: "the gateway is stopping, connect again in a moment"})
-		s.end("the gateway is stopping")
+		if conv, ok := v.(liveConversation); ok {
+			conv.drainClose()
+		}
 		return true
 	})
 }

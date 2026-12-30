@@ -9,13 +9,26 @@
 	let {
 		params,
 		values = $bindable({}),
+		secrets = $bindable<Record<string, string>>({}),
+		secretKeys = [] as string[],
+		clearSecrets = $bindable<string[]>([]),
 		supplied = {},
 		states = [],
 		// The word before what an unset parameter rests on
 		restingWord = 'Default',
 		// The heading over the parameters that name no group of their own
 		title = 'Parameters'
-	}: { params: Param[]; values?: Record<string, string>; supplied?: Record<string, string>; states?: ParamState[]; restingWord?: string; title?: string } = $props();
+	}: {
+		params: Param[];
+		values?: Record<string, string>;
+		secrets?: Record<string, string>;
+		secretKeys?: string[];
+		clearSecrets?: string[];
+		supplied?: Record<string, string>;
+		states?: ParamState[];
+		restingWord?: string;
+		title?: string;
+	} = $props();
 
 	type Group = { title: string; plain: Param[]; advanced: Param[] };
 	type Cell = { param: Param; units: number };
@@ -32,8 +45,34 @@
 	// Advanced params seen holding a value, which stay in view while their group is closed
 	const pinned = new SvelteSet<string>();
 
+	function hasValue(p: Param): boolean {
+		if (p.type === ParamType.SECRET) {
+			return (secrets[p.name] ?? '') !== '' || (secretKeys.includes(p.name) && !clearSecrets.includes(p.name));
+		}
+		return (values[p.name] ?? '') !== '';
+	}
+
+	function setSecret(name: string, v: string) {
+		const next = { ...secrets };
+		if (v === '') delete next[name];
+		else next[name] = v;
+		secrets = next;
+		if (v !== '' && clearSecrets.includes(name)) {
+			clearSecrets = clearSecrets.filter((k) => k !== name);
+		}
+	}
+
+	function markClearSecret(name: string) {
+		if (name in secrets) {
+			const next = { ...secrets };
+			delete next[name];
+			secrets = next;
+		}
+		if (!clearSecrets.includes(name)) clearSecrets = [...clearSecrets, name];
+	}
+
 	$effect(() => {
-		for (const p of params) if (p.advanced && (values[p.name] ?? '') !== '') pinned.add(p.name);
+		for (const p of params) if (p.advanced && hasValue(p)) pinned.add(p.name);
 	});
 
 	function stateOf(name: string): ParamState | undefined {
@@ -42,7 +81,7 @@
 
 	// Whether a parameter is set, or a parameter it depends on holds a value that calls for it
 	function offered(p: Param): boolean {
-		if (!p.when.length || (values[p.name] ?? '') !== '') return true;
+		if (!p.when.length || hasValue(p)) return true;
 		return p.when.some((w) => {
 			const v = values[w.param] ?? '';
 			return w.values.length ? w.values.includes(v) : v !== '';
@@ -51,7 +90,7 @@
 
 	// Hide inapplicable unset parameters when the planner reports model-aware states (e.g. n_cpu_moe on dense models)
 	function applicable(p: Param): boolean {
-		if ((values[p.name] ?? '') !== '') return true;
+		if (hasValue(p)) return true;
 		const st = stateOf(p.name);
 		if (states.length > 0 && p.solved && (p.type === ParamType.INT || p.type === ParamType.FLOAT) && p.max === 0 && !st) return false;
 		return true;
@@ -105,7 +144,7 @@
 				flush();
 				out.push([{ param, units: columns }]);
 			} else {
-				run.push({ param, units: Math.min(columns, param.type === ParamType.PATH || param.picks !== '' ? 2 : 1) });
+				run.push({ param, units: Math.min(columns, param.type === ParamType.PATH || param.picks !== '' || param.multi ? 2 : 1) });
 			}
 		}
 		flush();
@@ -125,7 +164,18 @@
 				<div class="row">
 					{#each row as c (c.param.name)}
 						<div class="cell" style:--units={c.units}>
-							<ParamField param={c.param} bind:values supplied={supplied[c.param.name]} state={stateOf(c.param.name)} {restingWord} />
+							<ParamField
+								param={c.param}
+								bind:values
+								supplied={supplied[c.param.name]}
+								state={stateOf(c.param.name)}
+								{restingWord}
+								secretValue={secrets[c.param.name] ?? ''}
+								secretConfigured={secretKeys.includes(c.param.name)}
+								secretCleared={clearSecrets.includes(c.param.name)}
+								onsecret={(v) => setSecret(c.param.name, v)}
+								onclearSecret={() => markClearSecret(c.param.name)}
+							/>
 						</div>
 					{/each}
 				</div>

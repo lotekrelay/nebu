@@ -797,7 +797,24 @@ func (m *Manager) remote(runtimeID string) bool {
 // beside the weights (e.g. diffusion servers or audio-only speech/transcription models built on an LLM backbone).
 func chatless(rt runtimes.Runtime, rec *v1.Instance) bool {
 	if runtimes.IsOpaque(rt) {
-		return true
+		if rec.GetRepo() == "" {
+			return true
+		}
+		spec := customRuntimeSpec(rt, rec)
+		if spec.GetLaunch().GetSkipTemplate() {
+			return true
+		}
+		hasCompletion := rt.API() != v1.ApiFlavor_API_FLAVOR_OPAQUE && rt.API() != v1.ApiFlavor_API_FLAVOR_UNSPECIFIED
+		if !hasCompletion && slices.Contains(rec.GetInventory().GetCapabilities(), "completion") {
+			hasCompletion = true
+		}
+		if !hasCompletion {
+			return true
+		}
+		if ac := rec.GetInventory().GetAudio(); ac != nil {
+			return !ac.GetChats()
+		}
+		return false
 	}
 	if rt.Kind() == v1.ModelKind_MODEL_KIND_DIFFUSION {
 		return true
@@ -827,6 +844,13 @@ func (m *Manager) readTemplate(ctx context.Context, logf func(string, ...any), i
 		install, _ = m.Installs.Get(ctx, rec.GetInstallId())
 	}
 	queries := runtimes.PopulateAudioInventory(in.rt, rec.GetParams(), m.servedDescriptor(in), install, inv)
+	if runtimes.IsOpaque(in.rt) {
+		spec, ports, _ := in.customRuntimeInfo()
+		if spec == nil {
+			spec = customRuntimeSpec(in.rt, rec)
+		}
+		probeCustomManifest(ctx, spec, ports, inv)
+	}
 	if prober, ok := in.rt.(runtimes.CapabilityProber); ok {
 		if err := m.probeCapabilities(ctx, logf, rec, prober, inv); err != nil {
 			return nil, err

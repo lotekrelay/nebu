@@ -27,6 +27,8 @@
 	let runtimeId = $state(draft?.runtimeId ?? '');
 	let installId = $state(draft?.installId ?? '');
 	let params = $state<Record<string, string>>({ ...(draft?.params ?? {}) });
+	let secrets = $state<Record<string, string>>({});
+	let clearSecrets = $state<string[]>([]);
 	let policy = $state(draft?.policy ? clone(PolicySchema, draft.policy) : create(PolicySchema));
 	let profile = $state(draft?.profile ? clone(ProfileSchema, draft.profile) : create(ProfileSchema));
 	let aliases = $state((draft?.aliases ?? []).map((a) => clone(SlotAliasSchema, a)));
@@ -111,6 +113,8 @@
 			runtimeId,
 			installId,
 			params,
+			secrets,
+			clearSecrets,
 			toJsonString(PolicySchema, policy),
 			toJsonString(ProfileSchema, profile),
 			toJsonString(AffinitySchema, affinity),
@@ -154,11 +158,13 @@
 				poolBytes: draft?.poolBytes ?? {},
 				memoryBytes: draft?.memoryBytes ?? 0n
 			};
+			const cleanSecrets = Object.fromEntries(Object.entries(secrets).filter(([, v]) => v !== ''));
 			const common = {
 				description,
 				runtimeId,
 				installId,
 				params,
+				secrets: cleanSecrets,
 				policy,
 				profile,
 				affinity: affinityPayload(),
@@ -167,7 +173,7 @@
 				position: draft?.position ?? 0,
 				...(live.host && limits ? resources(live.host, limits) : held)
 			};
-			if (editing && slot) await rpc.slots.updateSlot({ id: slot.id, name: name === slot.name ? '' : name, ...common });
+			if (editing && slot) await rpc.slots.updateSlot({ id: slot.id, name: name === slot.name ? '' : name, clearSecrets, ...common });
 			else await rpc.slots.createSlot({ name, ...common });
 			toast.success(editing ? `Saved ${name}` : `Created ${name}`);
 			onclose();
@@ -216,6 +222,8 @@
 		bind:runtimeId
 		bind:installId
 		bind:params
+		bind:secrets
+		bind:clearSecrets
 		bind:args
 		bind:policy
 		bind:routeProfile={profile}

@@ -83,6 +83,8 @@ message Slot {
   string install_id = 27;
   // Process-level CPU and NUMA memory placement policy for launches in this slot.
   Affinity affinity = 28;
+  // Names of PARAM_TYPE_SECRET parameters currently stored for this slot (values are never returned).
+  repeated string secret_keys = 29;
 }
 
 // Creates a slot
@@ -108,6 +110,8 @@ message CreateSlotRequest {
   string install_id = 14;
   // Process-level CPU and NUMA memory placement policy for launches in this slot.
   Affinity affinity = 15;
+  // Secret parameter values encrypted at rest and never echoed back.
+  map<string, string> secrets = 16;
 }
 
 // Returns the new slot
@@ -165,6 +169,10 @@ message UpdateSlotRequest {
   string install_id = 15;
   // Process-level CPU and NUMA memory placement policy for launches in this slot.
   Affinity affinity = 16;
+  // Secret parameter values to set or replace. Omitted keys preserve existing stored secrets.
+  map<string, string> secrets = 17;
+  // Secret parameter names to delete from storage.
+  repeated string clear_secrets = 18;
 }
 
 // Returns the updated slot

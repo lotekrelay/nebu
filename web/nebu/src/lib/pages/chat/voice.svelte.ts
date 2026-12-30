@@ -176,6 +176,8 @@ class Voice {
 	source = $state(read('source', ''));
 	// The voice picked for each speech route, by route name
 	picks = $state<Record<string, string>>(read('voices', {}));
+	// The saved Nebu /voices profile picked for each native realtime route, by route name
+	realtimeVoices = $state<Record<string, string>>(read('realtimeVoices', {}));
 	browser = $state(read('browser', ''));
 	auto = $state(read('auto', false));
 	// How loud speech is played, from nothing to one
@@ -222,6 +224,10 @@ class Voice {
 			$effect(() => {
 				const v = this.picks;
 				if (!untrack(() => this.ghost || this.#reverting)) write('voices', v);
+			});
+			$effect(() => {
+				const v = this.realtimeVoices;
+				if (!untrack(() => this.ghost || this.#reverting)) write('realtimeVoices', v);
 			});
 			$effect(() => {
 				const v = this.browser;
@@ -279,6 +285,7 @@ class Voice {
 		try {
 			this.source = read('source', '');
 			this.picks = read('voices', {});
+			this.realtimeVoices = read('realtimeVoices', {});
 			this.browser = read('browser', '');
 			this.auto = read('auto', false);
 			this.listen = read('listen', '');
@@ -377,7 +384,22 @@ class Voice {
 		return this.spokenFor(this.effectiveSpeech);
 	}
 
-	// Whether the /voices page should be shown: true when a speech route, voice model, or speech-enabled runtime exists
+	// Saved /voices profile selected for a standalone native realtime route
+	realtimeVoiceFor(routeName: string): string {
+		return (this.realtimeVoices[routeName] ?? '').trim();
+	}
+
+	setRealtimeVoice(routeName: string, name: string): void {
+		if (!routeName) return;
+		const trimmed = name.trim();
+		if (trimmed === this.realtimeVoiceFor(routeName)) return;
+		const next = { ...this.realtimeVoices };
+		if (trimmed) next[routeName] = trimmed;
+		else delete next[routeName];
+		this.realtimeVoices = next;
+	}
+
+	// Whether the /voices page should be shown: true when a speech or realtime route, voice model, or speech/realtime runtime exists
 	get hasVoices(): boolean {
 		if (this.available || this.speech.length > 0 || this.defaults.speech !== '') return true;
 		if (live.ready) {
@@ -386,11 +408,18 @@ class Voice {
 				if (d && (d.kind === ModelKind.SPEECH || d.kinds.includes(ModelKind.SPEECH))) return true;
 			}
 			for (const cr of live.customRuntimes.values()) {
-				if (cr.valid && cr.spec?.speech?.enabled) return true;
+				if (cr.valid && (cr.spec?.speech?.enabled || cr.spec?.realtime?.enabled)) return true;
 			}
 			for (const r of live.routes.values()) {
 				const inv = r.status?.inventory;
-				if (inv?.audio?.capabilities.includes('speech') || inv?.modalities.includes('speech')) return true;
+				if (
+					inv?.audio?.capabilities.includes('speech') ||
+					inv?.audio?.capabilities.includes('realtime') ||
+					inv?.capabilities.includes('realtime') ||
+					inv?.modalities.includes('speech')
+				) {
+					return true;
+				}
 			}
 		}
 		return false;

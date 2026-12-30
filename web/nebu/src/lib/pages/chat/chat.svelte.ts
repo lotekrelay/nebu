@@ -217,6 +217,7 @@ export class ChatSession {
 		this.pending = [];
 		this.extraTraceIds = [];
 		this.#voiced.clear();
+		this.#callToolTurn = '';
 		this.ghost = true;
 		return true;
 	}
@@ -239,6 +240,7 @@ export class ChatSession {
 		this.pending = [];
 		this.extraTraceIds = [];
 		this.#voiced.clear();
+		this.#callToolTurn = '';
 		if (this.ghost) this.syncGhost();
 	}
 
@@ -253,6 +255,7 @@ export class ChatSession {
 		this.pending = [];
 		this.extraTraceIds = [];
 		this.#voiced.clear();
+		this.#callToolTurn = '';
 		this.ghost = true;
 		this.syncGhost();
 	}
@@ -297,6 +300,7 @@ export class ChatSession {
 		for (const t of this.conversation.turns) t.traceId = '';
 		this.extraTraceIds = [];
 		this.#voiced.clear();
+		this.#callToolTurn = '';
 		this.ghost = true;
 		this.syncGhost();
 		return { evicted };
@@ -450,6 +454,8 @@ export class ChatSession {
 
 	// The items of a call that became turns, each by the turn it became
 	#voiced = new Map<string, string>();
+	// The assistant turn holding tool calls emitted during the active live call
+	#callToolTurn = '';
 
 	// Shows the words of an answer being spoken in a call as the answer being written, nothing once it is said
 	voicing(words?: string): void {
@@ -460,6 +466,7 @@ export class ChatSession {
 	// Adds a turn said in a call, which joins the conversation as a typed one does. An answer said again under the
 	// same key, as when it is cut back to what was heard of it, takes its new words, and leaves when none were heard
 	async said(role: 'user' | 'assistant', text: string, key = ''): Promise<void> {
+		if (role === 'user') this.#callToolTurn = '';
 		const id = key ? this.#voiced.get(key) : undefined;
 		const known = id ? this.turns.find((t) => t.id === id) : undefined;
 		if (known) {
@@ -467,13 +474,77 @@ export class ChatSession {
 			if (text) known.text = text;
 			else this.conversation.turns = this.turns.filter((t) => t.id !== id);
 		} else if (text) {
-			const now = timestampNow();
-			const turn = create(ChatTurnSchema, { id: crypto.randomUUID(), role, text, startedAt: now, finishedAt: now, dialect: 'openai' });
-			if (key) this.#voiced.set(key, turn.id);
-			this.conversation.turns = [...this.turns, turn];
+			const pendingTools = role === 'assistant' && this.#callToolTurn ? this.turns.find((t) => t.id === this.#callToolTurn && t.text === '') : undefined;
+			if (pendingTools) {
+				pendingTools.text = text;
+				pendingTools.finishedAt = timestampNow();
+				if (key) this.#voiced.set(key, pendingTools.id);
+				this.#callToolTurn = '';
+			} else {
+				const now = timestampNow();
+				const turn = create(ChatTurnSchema, { id: crypto.randomUUID(), role, text, startedAt: now, finishedAt: now, dialect: 'openai' });
+				if (key) this.#voiced.set(key, turn.id);
+				this.conversation.turns = [...this.turns, turn];
+			}
 		} else {
 			return;
 		}
+		await this.#persist();
+	}
+
+	// Records or updates a live realtime tool call on an assistant turn so full args/results stay in conversation history
+	async recordCallTool(ev: { id: string; name: string; arguments: string; status: string; result?: string; error?: string; tookMs?: number }): Promise<void> {
+		const failed = ev.status === 'failed' || ev.status === 'denied';
+		const result = ev.result || ev.error || (ev.status === 'denied' ? 'denied' : '');
+		const call = create(TraceToolCallSchema, {
+			id: ev.id,
+			name: ev.name,
+			arguments: ev.arguments,
+			result,
+			failed,
+			tookMs: ev.tookMs ?? 0
+		});
+		let turn = this.turns.find((t) => t.role === 'assistant' && t.toolCalls.some((c) => c.id === ev.id));
+		if (!turn && this.#callToolTurn) {
+			turn = this.turns.find((t) => t.id === this.#callToolTurn);
+		}
+		if (!turn) {
+			const now = timestampNow();
+			turn = create(ChatTurnSchema, { id: crypto.randomUUID(), role: 'assistant', startedAt: now, finishedAt: now, dialect: 'openai' });
+			this.#callToolTurn = turn.id;
+			this.conversation.turns = [...this.turns, turn];
+		}
+		if (merge(turn, [call])) {
+			turn.finishedAt = timestampNow();
+			await this.#persist();
+		}
+	}
+
+	// Attaches an artifact emitted during a live realtime call (image, audio, blob URI, JSON, or binary file) to a turn
+	async attachArtifact(artifact: { name?: string; mimeType: string; url?: string; data?: string; encoding?: string; channel?: string }): Promise<void> {
+		const now = timestampNow();
+		const mediaType = artifact.mimeType || 'application/octet-stream';
+		const fallbackName = `${artifact.channel || 'artifact'}.${extOfMediaType(mediaType)}`;
+		const name = artifact.name || fallbackName;
+		let url = artifact.url || '';
+		if (!url && artifact.data && artifact.encoding !== 'base64') {
+			const blob = new Blob([artifact.data], { type: mediaType });
+			url = URL.createObjectURL(blob);
+		}
+		if (!url) return;
+		const turn = create(ChatTurnSchema, { id: crypto.randomUUID(), role: 'assistant', startedAt: now, finishedAt: now, dialect: 'openai' });
+		if (url.startsWith('data:') && !this.ghost) {
+			const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType, name }), data: bytesOf(url) });
+			if (stored.file) {
+				turn.media.push(stored.file);
+				this.#setFile(stored.file.id, url);
+			}
+		} else {
+			const f = create(ChatFileSchema, { id: crypto.randomUUID(), mediaType, name, url: url.startsWith('blob:') || url.startsWith('data:') ? '' : url });
+			turn.media.push(f);
+			if (!f.url) this.#setFile(f.id, url);
+		}
+		this.conversation.turns = [...this.turns, turn];
 		await this.#persist();
 	}
 
@@ -922,21 +993,23 @@ function isAudio(f: ChatFile): boolean {
 	return f.mediaType.startsWith('audio/');
 }
 
-// Whether a gateway model chats, makes images, or makes videos. Omni models with completion stay text-capable.
+// Whether a gateway model chats, makes images, or makes videos. Omni and native realtime models stay chat-capable.
 export function modelMode(m: ModelEntry | undefined): Mode {
 	if (!m) return 'text';
-	if (m.capabilities.includes('completion')) return 'text';
+	if (m.capabilities.includes('completion') || m.capabilities.includes('realtime')) return 'text';
 	if (m.capabilities.includes('videos')) return 'video';
 	if (m.capabilities.includes('images')) return 'image';
 	return 'other';
 }
 
 export function takesImages(m: ModelEntry | undefined): boolean {
-	return (m?.inventory.modalities ?? []).includes('image') && modelMode(m) === 'text';
+	const mods = [...(m?.inventory.modalities ?? []), ...(m?.inventory.input_modalities ?? [])];
+	return mods.includes('image') && modelMode(m) === 'text';
 }
 
 export function takesAudio(m: ModelEntry | undefined): boolean {
-	return (m?.inventory.modalities ?? []).includes('audio') && modelMode(m) === 'text';
+	const mods = [...(m?.inventory.modalities ?? []), ...(m?.inventory.input_modalities ?? [])];
+	return mods.includes('audio') && modelMode(m) === 'text';
 }
 
 // What a model that makes images or videos takes to work from beside a prompt, as its runtime said of itself

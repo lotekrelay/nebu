@@ -324,6 +324,8 @@ func (Custom) Params() []*v1.Param {
 			Description: "Native MCP Streamable HTTP endpoint probed for tools"},
 		{Name: "speech", Label: "Speech (TTS)", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: grpInterface,
 			Description: "Advertise OpenAI-compatible /v1/audio/speech (TTS) capability on this route"},
+		{Name: "realtime", Label: "Native Realtime", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: grpInterface,
+			Description: "Advertise native /v1/realtime WebSocket capability on this route"},
 		{Name: "inject_gateway", Label: "Inject gateway access", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: grpInterface, Advanced: true,
 			Description: "Inject NEBU_GATEWAY_URL and scoped NEBU_RUNTIME_TOKEN into the process"},
 		{Name: "inject_tools", Label: "Inject slot tools", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: grpInterface, Advanced: true,
@@ -424,19 +426,36 @@ func (Custom) EffectiveSpec(params map[string]string) *v1.CustomRuntimeSpec {
 	if paramOn(params, "speech") {
 		spec.Speech = &v1.CustomSpeech{Enabled: true}
 	}
+	if paramOn(params, "realtime") {
+		spec.Realtime = &v1.CustomRealtime{Enabled: true}
+	}
 	return spec
 }
 
 func (Custom) Audio(params map[string]string, _ *v1.RuntimeInventory) ([]string, bool) {
+	var caps []string
+	chats := true
 	if paramOn(params, "speech") {
-		return []string{CapabilitySpeech}, false
+		caps = append(caps, CapabilitySpeech)
+		chats = false
 	}
-	return nil, true
+	if paramOn(params, "realtime") {
+		caps = append(caps, CapabilityRealtime)
+		chats = true
+	}
+	return caps, chats
 }
 
 func (Custom) Speech(params map[string]string, _ *v1.Descriptor) *SpeechTraits {
 	if paramOn(params, "speech") {
 		return customSpeechTraits(&v1.CustomSpeech{Enabled: true})
+	}
+	return nil
+}
+
+func (Custom) Realtime(params map[string]string, _ *v1.Descriptor) *RealtimeTraits {
+	if paramOn(params, "realtime") {
+		return customRealtimeTraits(&v1.CustomRealtime{Enabled: true})
 	}
 	return nil
 }
@@ -489,8 +508,14 @@ func (r *CustomSpecRuntime) Description() string {
 }
 func (r *CustomSpecRuntime) Formats() []string { return nil }
 func (r *CustomSpecRuntime) Kind() v1.ModelKind {
-	if r.spec.GetSpeech().GetEnabled() {
+	sp := r.spec.GetSpeech()
+	tr := r.spec.GetTranscription()
+	rt := r.spec.GetRealtime()
+	if sp.GetEnabled() && !sp.GetChats() && !rt.GetEnabled() && !tr.GetEnabled() && !slices.Contains(r.spec.GetCapabilities(), "completion") {
 		return v1.ModelKind_MODEL_KIND_SPEECH
+	}
+	if tr.GetEnabled() && !tr.GetChats() && !rt.GetEnabled() && !sp.GetEnabled() && !slices.Contains(r.spec.GetCapabilities(), "completion") {
+		return v1.ModelKind_MODEL_KIND_TRANSCRIPTION
 	}
 	return v1.ModelKind_MODEL_KIND_UNSPECIFIED
 }
@@ -504,13 +529,52 @@ func (r *CustomSpecRuntime) EffectiveSpec(_ map[string]string) *v1.CustomRuntime
 	return r.CustomSpec()
 }
 func (r *CustomSpecRuntime) Audio(_ map[string]string, _ *v1.RuntimeInventory) ([]string, bool) {
-	if sp := r.spec.GetSpeech(); sp.GetEnabled() {
-		return []string{CapabilitySpeech}, sp.GetChats()
+	var caps []string
+	sp := r.spec.GetSpeech()
+	tr := r.spec.GetTranscription()
+	rt := r.spec.GetRealtime()
+	if sp.GetEnabled() || slices.Contains(r.spec.GetCapabilities(), CapabilitySpeech) {
+		caps = append(caps, CapabilitySpeech)
 	}
-	return nil, true
+	if tr.GetEnabled() || slices.Contains(r.spec.GetCapabilities(), CapabilityTranscription) {
+		caps = append(caps, CapabilityTranscription)
+	}
+	if rt.GetEnabled() || slices.Contains(r.spec.GetCapabilities(), CapabilityRealtime) {
+		caps = append(caps, CapabilityRealtime)
+	}
+	if len(caps) == 0 {
+		return nil, true
+	}
+	chats := slices.Contains(r.spec.GetCapabilities(), "completion")
+	if rt.GetEnabled() {
+		if rt.Chats != nil {
+			chats = rt.GetChats()
+		} else {
+			chats = true
+		}
+	}
+	if sp.GetEnabled() && sp.GetChats() {
+		chats = true
+	}
+	if tr.GetEnabled() && tr.GetChats() {
+		chats = true
+	}
+	return caps, chats
 }
 func (r *CustomSpecRuntime) Speech(_ map[string]string, _ *v1.Descriptor) *SpeechTraits {
 	return customSpeechTraits(r.spec.GetSpeech())
+}
+func (r *CustomSpecRuntime) Transcription(_ map[string]string, _ *v1.Descriptor) *TranscriptionTraits {
+	return customTranscriptionTraits(r.spec.GetTranscription())
+}
+func (r *CustomSpecRuntime) Realtime(_ map[string]string, _ *v1.Descriptor) *RealtimeTraits {
+	if rt := r.spec.GetRealtime(); rt.GetEnabled() {
+		return customRealtimeTraits(rt)
+	}
+	if slices.Contains(r.spec.GetCapabilities(), CapabilityRealtime) {
+		return customRealtimeTraits(&v1.CustomRealtime{Enabled: true})
+	}
+	return nil
 }
 
 func (r *CustomSpecRuntime) API() v1.ApiFlavor {
@@ -836,6 +900,35 @@ func ValidateCustomSpec(spec *v1.CustomRuntimeSpec) (errs []string, warnings []s
 	}
 
 	if iface := spec.GetInterface(); iface != nil {
+		if mp := strings.TrimSpace(iface.GetManifestPath()); mp != "" && !strings.HasPrefix(mp, "/") {
+			errs = append(errs, fmt.Sprintf("interface.manifest_path %q must start with /", mp))
+		}
+		if pn := strings.TrimSpace(iface.GetManifestPort()); pn != "" && portByName[pn] == nil {
+			errs = append(errs, fmt.Sprintf("interface.manifest_port: unknown port %q", pn))
+		}
+		seenSurface := map[string]bool{}
+		for i, sf := range iface.GetSurfaces() {
+			sid := strings.TrimSpace(sf.GetId())
+			if sid == "" {
+				errs = append(errs, fmt.Sprintf("interface.surfaces[%d]: id is required", i))
+			} else {
+				if seenSurface[sid] {
+					errs = append(errs, fmt.Sprintf("interface.surfaces: duplicate id %q", sid))
+				}
+				seenSurface[sid] = true
+			}
+			if pn := strings.TrimSpace(sf.GetPort()); pn != "" && portByName[pn] == nil {
+				errs = append(errs, fmt.Sprintf("interface.surfaces.%s.port: unknown port %q", sid, pn))
+			}
+			if sp := strings.TrimSpace(sf.GetPath()); sp != "" && !strings.HasPrefix(sp, "/") {
+				errs = append(errs, fmt.Sprintf("interface.surfaces.%s.path %q must start with /", sid, sp))
+			}
+			switch strings.ToLower(strings.TrimSpace(sf.GetKind())) {
+			case "", "tab", "panel", "external":
+			default:
+				errs = append(errs, fmt.Sprintf("interface.surfaces.%s.kind %q must be tab, panel, or external", sid, sf.GetKind()))
+			}
+		}
 		seenOp := map[string]bool{}
 		for i, op := range iface.GetOperations() {
 			name := strings.TrimSpace(op.GetName())
@@ -913,7 +1006,99 @@ func ValidateCustomSpec(spec *v1.CustomRuntimeSpec) (errs []string, warnings []s
 			warnings = append(warnings, "speech options are set while speech.enabled is false")
 		}
 	}
+
+	hasModelRoute := false
+	for _, ex := range spec.GetExpose() {
+		if ex.GetModelRoute() {
+			hasModelRoute = true
+			break
+		}
+	}
+	if rt := spec.GetRealtime(); rt != nil {
+		if p := strings.TrimSpace(rt.GetPath()); p != "" && !strings.HasPrefix(p, "/") {
+			errs = append(errs, fmt.Sprintf("realtime.path %q must start with /", p))
+		}
+		if rt.GetEnabled() && !hasModelRoute {
+			warnings = append(warnings, "realtime.enabled is true without an expose entry setting model_route: true; gateway /v1/realtime routing requires model_route: true")
+		}
+	}
+	if tr := spec.GetTranscription(); tr != nil {
+		if tr.GetEnabled() && !hasModelRoute {
+			warnings = append(warnings, "transcription.enabled is true without an expose entry setting model_route: true; gateway /v1/audio/transcriptions routing requires model_route: true")
+		}
+	}
+	for i, ep := range spec.GetProtocols() {
+		if strings.TrimSpace(ep.GetId()) == "" {
+			errs = append(errs, fmt.Sprintf("protocols[%d]: id is required", i))
+		}
+		if pn := strings.TrimSpace(ep.GetPort()); pn != "" && portByName[pn] == nil {
+			errs = append(errs, fmt.Sprintf("protocols[%d].port: unknown port %q", i, pn))
+		}
+		if p := strings.TrimSpace(ep.GetPath()); p != "" && !strings.HasPrefix(p, "/") {
+			errs = append(errs, fmt.Sprintf("protocols[%d].path %q must start with /", i, p))
+		}
+		if raw := strings.TrimSpace(ep.GetFeaturesJson()); raw != "" {
+			var js any
+			if err := json.Unmarshal([]byte(raw), &js); err != nil {
+				errs = append(errs, fmt.Sprintf("protocols[%d].features_json: invalid JSON: %v", i, err))
+			}
+		}
+	}
+	if inj := spec.GetInject(); inj != nil {
+		validScopes := map[string]bool{"host": true, "routes": true, "slots": true, "instances": true, "models": true, "voices": true, "events": true, "*": true}
+		for _, sc := range inj.GetControl() {
+			s := strings.ToLower(strings.TrimSpace(sc))
+			if !validScopes[s] {
+				errs = append(errs, fmt.Sprintf("inject.control: unknown scope %q (want host, routes, slots, instances, models, voices, events, or *)", sc))
+			}
+		}
+		if inj.GetNebuTools() == v1.CustomNebuToolsPolicy_CUSTOM_NEBU_TOOLS_POLICY_ALLOWLIST && len(inj.GetNebuToolAllowlist()) == 0 {
+			warnings = append(warnings, "inject.nebu_tools is allowlist with an empty nebu_tool_allowlist")
+		}
+	}
 	return errs, warnings
+}
+
+func customTranscriptionTraits(tr *v1.CustomTranscription) *TranscriptionTraits {
+	if !tr.GetEnabled() {
+		return nil
+	}
+	return &TranscriptionTraits{
+		Languages:  slices.Clone(tr.GetLanguages()),
+		Translates: tr.GetTranslates(),
+		Streams:    tr.GetStreams(),
+		Timestamps: tr.GetTimestamps(),
+		WAV:        tr.GetWavOnly(),
+		Formats:    slices.Clone(tr.GetFormats()),
+	}
+}
+
+func customRealtimeTraits(rt *v1.CustomRealtime) *RealtimeTraits {
+	if !rt.GetEnabled() {
+		return nil
+	}
+	voiceRes := true
+	if rt.VoiceResolution != nil {
+		voiceRes = rt.GetVoiceResolution()
+	}
+	path := strings.TrimSpace(rt.GetPath())
+	if path == "" {
+		path = "/v1/realtime"
+	}
+	subs := slices.Clone(rt.GetSubprotocols())
+	if len(subs) == 0 {
+		subs = []string{"realtime"}
+	}
+	return &RealtimeTraits{
+		Path:            path,
+		Subprotocols:    subs,
+		StreamEnvelope:  rt.GetStreamEnvelope(),
+		VoiceResolution: voiceRes,
+		InputChannels:   slices.Clone(rt.GetInputChannels()),
+		OutputChannels:  slices.Clone(rt.GetOutputChannels()),
+		TextToggle:      rt.GetTextToggle(),
+		StreamingTools:  rt.GetStreamingTools(),
+	}
 }
 
 func customSpeechHasOptions(sp *v1.CustomSpeech) bool {
@@ -1128,8 +1313,23 @@ func launchCustomSpecMode(spec *v1.CustomRuntimeSpec, declaredParams []*v1.Param
 	if scope.Model != "" {
 		env["NEBU_MODEL_FILE"] = scope.Model
 	}
-	if wd := in.Artifacts["weights_dir"]; wd != "" {
-		env["NEBU_MODEL_DIR"] = wd
+	if scope.ModelPath != "" {
+		env["NEBU_MODEL_PATH"] = scope.ModelPath
+	}
+	if scope.ModelDir != "" {
+		env["NEBU_MODEL_DIR"] = scope.ModelDir
+	}
+	if scope.ModelInfo.SourceID != "" {
+		env["NEBU_MODEL_SOURCE"] = scope.ModelInfo.SourceID
+	}
+	if scope.ModelInfo.Repo != "" {
+		env["NEBU_MODEL_REPO"] = scope.ModelInfo.Repo
+	}
+	if scope.ModelInfo.Group != "" {
+		env["NEBU_MODEL_GROUP"] = scope.ModelInfo.Group
+	}
+	if scope.ModelInfo.FormatID != "" {
+		env["NEBU_MODEL_FORMAT"] = scope.ModelInfo.FormatID
 	}
 	if len(in.Artifacts) > 0 {
 		if raw, err := json.Marshal(in.Artifacts); err == nil {
@@ -1425,19 +1625,138 @@ func customInventory(spec *v1.CustomRuntimeSpec, bundleDir string, in Launch, pa
 			OutputMediaType: op.GetOutputMediaType(),
 		})
 	}
+	for _, sf := range spec.GetInterface().GetSurfaces() {
+		ci.Surfaces = append(ci.Surfaces, proto.Clone(sf).(*v1.CustomSurface))
+	}
+	caps := uniqueNonEmpty(spec.GetCapabilities())
+	explicitIn := uniqueNonEmpty(spec.GetInputModalities())
+	explicitOut := uniqueNonEmpty(spec.GetOutputModalities())
+	inMods := slices.Clone(explicitIn)
+	outMods := slices.Clone(explicitOut)
 	var modalities []string
-	if sp := spec.GetSpeech(); sp.GetEnabled() {
-		if sp.GetChats() {
-			modalities = []string{"text", ModalitySpeech}
-		} else {
-			modalities = []string{ModalitySpeech}
+	appendUnique := func(dst *[]string, items ...string) {
+		for _, item := range items {
+			item = strings.TrimSpace(item)
+			if item != "" && !slices.Contains(*dst, item) {
+				*dst = append(*dst, item)
+			}
 		}
 	}
+	if sp := spec.GetSpeech(); sp.GetEnabled() {
+		appendUnique(&caps, CapabilitySpeech)
+		appendUnique(&inMods, "text")
+		appendUnique(&outMods, "audio")
+		if sp.GetChats() {
+			appendUnique(&caps, "completion")
+			appendUnique(&outMods, "text")
+			appendUnique(&modalities, "text", ModalitySpeech)
+		} else {
+			appendUnique(&modalities, ModalitySpeech)
+		}
+	}
+	if tr := spec.GetTranscription(); tr.GetEnabled() {
+		appendUnique(&caps, CapabilityTranscription)
+		appendUnique(&inMods, "audio")
+		appendUnique(&outMods, "text")
+		if tr.GetChats() {
+			appendUnique(&caps, "completion")
+			appendUnique(&modalities, "text", ModalityTranscription)
+		} else {
+			appendUnique(&modalities, ModalityTranscription)
+		}
+	}
+	if rt := spec.GetRealtime(); rt.GetEnabled() {
+		appendUnique(&caps, CapabilityRealtime)
+		appendUnique(&inMods, "audio", "text")
+		appendUnique(&outMods, "audio", "text")
+		appendUnique(&modalities, "text", "audio")
+		for _, ch := range rt.GetInputChannels() {
+			switch strings.ToLower(strings.TrimSpace(ch)) {
+			case "camera", "image", "image/jpeg", "image/png", "image/*":
+				appendUnique(&inMods, "image")
+				appendUnique(&modalities, "image")
+			case "screen":
+				appendUnique(&inMods, "image", "screen")
+				appendUnique(&modalities, "image")
+			case "video":
+				appendUnique(&inMods, "video")
+				appendUnique(&modalities, "video")
+			}
+		}
+		if rt.Chats == nil || rt.GetChats() {
+			appendUnique(&caps, "completion")
+		}
+	}
+	if ci.GetModelRoute() && ci.GetWireFlavor() != v1.ApiFlavor_API_FLAVOR_OPAQUE && ci.GetWireFlavor() != v1.ApiFlavor_API_FLAVOR_UNSPECIFIED {
+		if !spec.GetSpeech().GetEnabled() || spec.GetSpeech().GetChats() {
+			if !spec.GetTranscription().GetEnabled() || spec.GetTranscription().GetChats() {
+				appendUnique(&caps, "completion")
+			}
+		}
+	}
+	appendUnique(&modalities, explicitIn...)
+	appendUnique(&modalities, explicitOut...)
+
+	protocols := make([]*v1.ProtocolEndpoint, 0, len(spec.GetProtocols())+2)
+	hasProto := func(id string) bool {
+		for _, ep := range protocols {
+			if ep.GetId() == id {
+				return true
+			}
+		}
+		return false
+	}
+	for _, ep := range spec.GetProtocols() {
+		protocols = append(protocols, proto.Clone(ep).(*v1.ProtocolEndpoint))
+	}
+	if rt := spec.GetRealtime(); rt.GetEnabled() && !hasProto("openai.realtime") {
+		subs := slices.Clone(rt.GetSubprotocols())
+		if len(subs) == 0 {
+			subs = []string{"realtime"}
+		}
+		protocols = append(protocols, &v1.ProtocolEndpoint{
+			Id:           "openai.realtime",
+			Transport:    "websocket",
+			Path:         cmp.Or(strings.TrimSpace(rt.GetPath()), "/v1/realtime"),
+			Subprotocols: subs,
+		})
+	}
+	if ci.GetModelRoute() && ci.GetWireFlavor() == v1.ApiFlavor_API_FLAVOR_OPENAI && !hasProto("openai.chat") && slices.Contains(caps, "completion") {
+		protocols = append(protocols, &v1.ProtocolEndpoint{
+			Id:        "openai.chat",
+			Transport: "http",
+			Path:      "/v1/chat/completions",
+		})
+	}
+	if mp := strings.TrimSpace(spec.GetInterface().GetMcpPath()); mp != "" && !hasProto("mcp") {
+		protocols = append(protocols, &v1.ProtocolEndpoint{
+			Id:        "mcp",
+			Transport: "http",
+			Port:      spec.GetInterface().GetMcpPort(),
+			Path:      mp,
+		})
+	}
+
 	return &v1.RuntimeInventory{
-		Accelerator: acc,
-		Modalities:  modalities,
-		Custom:      ci,
+		Accelerator:      acc,
+		Modalities:       modalities,
+		Capabilities:     caps,
+		InputModalities:  inMods,
+		OutputModalities: outMods,
+		Protocols:        protocols,
+		Custom:           ci,
 	}, nil
+}
+
+func uniqueNonEmpty(items []string) []string {
+	var out []string
+	for _, s := range items {
+		s = strings.TrimSpace(s)
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func customPortRule() triage.Rule {

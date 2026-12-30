@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -35,10 +36,25 @@ func checkEnv(variable, value string) error {
 	return err
 }
 
+// ModelInfo describes the stored model attached to a launch for template expansion.
+type ModelInfo struct {
+	SourceID     string
+	Repo         string
+	Group        string
+	FormatID     string
+	Kind         string
+	Architecture string
+	Quantization string
+	Modalities   []string
+	Digest       string
+	Path         string
+}
+
 // What a slot's argument templates read about a launch
 type ArgScope struct {
 	// The instance's name and ids
 	Name       string
+	RouteName  string
 	InstanceID string
 	SlotID     string
 	// The address and primary port the server binds
@@ -48,6 +64,12 @@ type ArgScope struct {
 	Ports map[string]int
 	// The weights file, or the weights directory of a format served from one
 	Model string
+	// ModelPath aliases Model so templates may reference either {{.Model}} or {{.ModelPath}}.
+	ModelPath string
+	// ModelDir holds the directory containing the model weights.
+	ModelDir string
+	// ModelInfo exposes structured metadata about the attached model.
+	ModelInfo ModelInfo
 	// Every stored path by role, weights, weights_dir, mmproj and the rest
 	Artifacts map[string]string
 	// Persistent directories provided to custom runtimes
@@ -85,6 +107,44 @@ func ScopeOf(in Launch, cmd *Command) ArgScope {
 	if model == "" {
 		model = in.Artifacts["weights_dir"]
 	}
+	modelDir := in.Artifacts["weights_dir"]
+	if modelDir == "" && model != "" {
+		modelDir = filepath.Dir(model)
+	}
+	var modelInfo ModelInfo
+	if in.Model != nil {
+		modelInfo.SourceID = in.Model.GetSourceId()
+		modelInfo.Repo = in.Model.GetRepo()
+		modelInfo.Group = in.Model.GetGroup()
+		modelInfo.FormatID = in.Model.GetFormatId()
+		modelInfo.Path = in.Model.GetPath()
+		if len(in.Model.GetArtifacts()) > 0 {
+			modelInfo.Digest = in.Model.GetArtifacts()[0].GetDigest()
+		}
+		if d := in.Model.GetDescriptor_(); d != nil {
+			modelInfo.Kind = strings.ToLower(strings.TrimPrefix(d.GetKind().String(), "MODEL_KIND_"))
+			modelInfo.Architecture = d.GetArchitecture()
+			modelInfo.Quantization = d.GetPrecision().GetLabel()
+			modelInfo.Modalities = slices.Clone(d.GetGenerates())
+		}
+	}
+	if in.Descriptor != nil {
+		if modelInfo.Kind == "" || modelInfo.Kind == "unspecified" {
+			modelInfo.Kind = strings.ToLower(strings.TrimPrefix(in.Descriptor.GetKind().String(), "MODEL_KIND_"))
+		}
+		if modelInfo.Architecture == "" {
+			modelInfo.Architecture = in.Descriptor.GetArchitecture()
+		}
+		if modelInfo.Quantization == "" {
+			modelInfo.Quantization = in.Descriptor.GetPrecision().GetLabel()
+		}
+		if len(modelInfo.Modalities) == 0 {
+			modelInfo.Modalities = slices.Clone(in.Descriptor.GetGenerates())
+		}
+	}
+	if modelInfo.Kind == "unspecified" {
+		modelInfo.Kind = ""
+	}
 	port := in.Port
 	if cmd.Port != 0 {
 		port = cmd.Port
@@ -102,12 +162,16 @@ func ScopeOf(in Launch, cmd *Command) ArgScope {
 	}
 	return ArgScope{
 		Name:       in.Name,
+		RouteName:  in.Name,
 		InstanceID: in.InstanceID,
 		SlotID:     in.SlotID,
 		Host:       in.Host,
 		Port:       port,
 		Ports:      ports,
 		Model:      model,
+		ModelPath:  model,
+		ModelDir:   modelDir,
+		ModelInfo:  modelInfo,
 		Artifacts:  in.Artifacts,
 		BundleDir:  in.BundleDir,
 		StateDir:   in.StateDir,

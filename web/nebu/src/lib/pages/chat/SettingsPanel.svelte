@@ -36,6 +36,8 @@
 		userFallback,
 		assistantFallback,
 		readsAudio = false,
+		isRealtime = false,
+		modelName = '',
 		ghost = false,
 		onchange
 	}: {
@@ -47,6 +49,8 @@
 		userFallback: string;
 		assistantFallback: string;
 		readsAudio?: boolean;
+		isRealtime?: boolean;
+		modelName?: string;
 		ghost?: boolean;
 		onchange?: () => void;
 	} = $props();
@@ -158,6 +162,18 @@
 	const usingBrowser = $derived(voice.source === browserVoice || (!voice.source && !speechDefault));
 	const voiceOptions = $derived(voice.voices.map((v): Option<string> => ({ value: v.voiceURI, label: v.name, description: v.lang })));
 	const keptOptions = $derived(routeVoices(voice.route, voice.kept, voice.voice));
+	const realtimeVoiceOptions = $derived.by((): Option<string>[] => {
+		const picked = modelName ? voice.realtimeVoiceFor(modelName) : '';
+		const opts: Option<string>[] = voice.kept.map((v) => ({
+			value: v.name,
+			label: v.name,
+			description: [v.language, v.model].filter(Boolean).join(' · ') || undefined
+		}));
+		if (picked && !opts.some((o) => o.value === picked)) {
+			opts.push({ value: picked, label: picked, description: 'saved selection' });
+		}
+		return opts;
+	});
 	const listenOptions = $derived.by((): Option<string>[] => {
 		const options: Option<string>[] = [{ value: browserTranscriber, label: 'Browser (tinyasr)', description: 'On-device WebAssembly (~33 MB, cached in browser)' }];
 		const held = voice.listen === browserTranscriber ? '' : voice.listen;
@@ -350,6 +366,23 @@
 				<p class="caption secondary">
 					{ghost ? 'Session only (not cached in ghost mode).' : 'Applies across conversations in this browser.'}
 				</p>
+				{#if !media && isRealtime}
+					<FormSection title="Realtime voice" info="Saved Nebu voice profile resolved into reference audio for this native realtime model.">
+						<Select
+							bind:value={() => (modelName ? voice.realtimeVoiceFor(modelName) || undefined : undefined), (v) => voice.setRealtimeVoice(modelName, v ?? '')}
+							options={realtimeVoiceOptions}
+							label="Reference voice"
+							unset="Model default"
+							message={realtimeVoiceOptions.length ? undefined : 'No saved voices yet — create one in Voices'}
+							search={realtimeVoiceOptions.length > 8}
+							clearable
+						/>
+						<div class="link-row caption">
+							<NeoButton text href="/voices">Manage voices</NeoButton>
+						</div>
+						<p class="caption secondary">This model natively hears and speaks in live calls without separate transcription or TTS routes.</p>
+					</FormSection>
+				{/if}
 				{#if !media}
 					<FormSection title="Speaking" info="Read aloud and live voice calls.">
 						<Select

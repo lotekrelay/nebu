@@ -16,6 +16,7 @@ import (
 	"github.com/lotekrelay/nebu/pkg/affinity"
 	"github.com/lotekrelay/nebu/pkg/launch"
 	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/redact"
 	"github.com/lotekrelay/nebu/pkg/runtimes"
 	"github.com/lotekrelay/nebu/pkg/text"
 )
@@ -154,6 +155,14 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 			h.Logf("rank %d command: %s", i, commandLine(refs[i].command))
 		}
 		workDir := cmp.Or(cmd.WorkDir, dir)
+		var secretScrub func(string) string
+		if p != nil && len(p.secrets) > 0 {
+			vals := make([]string, 0, len(p.secrets))
+			for _, v := range p.secrets {
+				vals = append(vals, v)
+			}
+			secretScrub = redact.WithSecrets(vals)
+		}
 		spec := launch.Spec{
 			Command: cmd.Command,
 			Args:    cmd.Args,
@@ -161,6 +170,7 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 			Dir:     workDir,
 			LogPath: m.rankLogPath(rec.GetId(), i),
 			Stdin:   cmd.Stdin && i == 0,
+			Scrub:   secretScrub,
 		}
 		if spec.Stdin && m.Dir != "" {
 			spec.StdinFIFO = m.stdinPath(rec.GetId())

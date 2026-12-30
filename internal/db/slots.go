@@ -25,7 +25,35 @@ func (d *DB) PutSlot(ctx context.Context, s *v1.Slot) error {
 		if err != nil {
 			return err
 		}
-		if err := exec(`INSERT OR REPLACE INTO slots (id, name, position, placement, runtime_id, memory_bytes, instance_id, state, error, task_id, created_at, updated_at, max_in_flight, requests_per_second, burst, request_timeout_ms, upstream_timeout_ms, formation_id, profile, args, description, desired_running, conditions, meta, observed_generation, pool_bytes, install_id, affinity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		if err := exec(`INSERT INTO slots (id, name, position, placement, runtime_id, memory_bytes, instance_id, state, error, task_id, created_at, updated_at, max_in_flight, requests_per_second, burst, request_timeout_ms, upstream_timeout_ms, formation_id, profile, args, description, desired_running, conditions, meta, observed_generation, pool_bytes, install_id, affinity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				name = excluded.name,
+				position = excluded.position,
+				placement = excluded.placement,
+				runtime_id = excluded.runtime_id,
+				memory_bytes = excluded.memory_bytes,
+				instance_id = excluded.instance_id,
+				state = excluded.state,
+				error = excluded.error,
+				task_id = excluded.task_id,
+				created_at = excluded.created_at,
+				updated_at = excluded.updated_at,
+				max_in_flight = excluded.max_in_flight,
+				requests_per_second = excluded.requests_per_second,
+				burst = excluded.burst,
+				request_timeout_ms = excluded.request_timeout_ms,
+				upstream_timeout_ms = excluded.upstream_timeout_ms,
+				formation_id = excluded.formation_id,
+				profile = excluded.profile,
+				args = excluded.args,
+				description = excluded.description,
+				desired_running = excluded.desired_running,
+				conditions = excluded.conditions,
+				meta = excluded.meta,
+				observed_generation = excluded.observed_generation,
+				pool_bytes = excluded.pool_bytes,
+				install_id = excluded.install_id,
+				affinity = excluded.affinity`,
 			id, s.GetName(), s.GetPosition(), enumCol(s.GetPlacement()), s.GetRuntimeId(), int64(s.GetMemoryBytes()), s.GetInstanceId(), enumCol(s.GetState()), s.GetError(), s.GetTaskId(), stamp(s.GetCreatedAt().AsTime()), stamp(s.GetUpdatedAt().AsTime()),
 			p.GetMaxInFlight(), p.GetRequestsPerSecond(), p.GetBurst(), p.GetRequestTimeoutMs(), p.GetUpstreamTimeoutMs(), s.GetFormationId(), profileCol(s.GetProfile()), s.GetArgs(),
 			s.GetDescription(), boolCol(s.GetDesiredRunning()), conditions, metaCol(s.GetMeta()), int64(s.GetObservedGeneration()), caps, s.GetInstallId(), messageCol(s.GetAffinity())); err != nil {
@@ -110,6 +138,9 @@ func (d *DB) ListSlots(ctx context.Context) ([]*v1.Slot, error) {
 			return nil, err
 		}
 		if s.Params, err = d.stringMap(ctx, `SELECT name, value FROM slot_params WHERE slot_id = ? ORDER BY name`, s.GetId()); err != nil {
+			return nil, err
+		}
+		if s.SecretKeys, err = d.SlotSecretKeys(ctx, s.GetId()); err != nil {
 			return nil, err
 		}
 		requests, err := list(ctx, d, `SELECT source_id, repo, weight_group, runtime_id, install_id, name, span, shape, profile, args, route_policy, route_profile, idle_unload_seconds, snapshot FROM slot_requests WHERE slot_id = ?`, func(rows *sql.Rows) (*v1.RunRequest, error) {

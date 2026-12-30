@@ -225,7 +225,58 @@ func TranscriptionTraitsFromProto(c *v1.TranscriptionCapabilities) *Transcriptio
 	}
 }
 
-// PopulateAudioInventory captures audio, speech, and transcription traits once onto inv.Audio
+// RealtimeTraits describes native realtime WebSocket capabilities of a runtime.
+type RealtimeTraits struct {
+	Path            string
+	Subprotocols    []string
+	StreamEnvelope  bool
+	VoiceResolution bool
+	InputChannels   []string
+	OutputChannels  []string
+	TextToggle      bool
+	StreamingTools  bool
+}
+
+// ToProto converts RealtimeTraits into its persisted protobuf form.
+func (t *RealtimeTraits) ToProto() *v1.RealtimeCapabilities {
+	if t == nil {
+		return nil
+	}
+	return &v1.RealtimeCapabilities{
+		Path:            t.Path,
+		Subprotocols:    slices.Clone(t.Subprotocols),
+		StreamEnvelope:  t.StreamEnvelope,
+		VoiceResolution: t.VoiceResolution,
+		InputChannels:   slices.Clone(t.InputChannels),
+		OutputChannels:  slices.Clone(t.OutputChannels),
+		TextToggle:      t.TextToggle,
+		StreamingTools:  t.StreamingTools,
+	}
+}
+
+// RealtimeTraitsFromProto reconstructs RealtimeTraits from persisted RealtimeCapabilities.
+func RealtimeTraitsFromProto(c *v1.RealtimeCapabilities) *RealtimeTraits {
+	if c == nil {
+		return nil
+	}
+	return &RealtimeTraits{
+		Path:            c.GetPath(),
+		Subprotocols:    slices.Clone(c.GetSubprotocols()),
+		StreamEnvelope:  c.GetStreamEnvelope(),
+		VoiceResolution: c.GetVoiceResolution(),
+		InputChannels:   slices.Clone(c.GetInputChannels()),
+		OutputChannels:  slices.Clone(c.GetOutputChannels()),
+		TextToggle:      c.GetTextToggle(),
+		StreamingTools:  c.GetStreamingTools(),
+	}
+}
+
+// RealtimeServer is implemented by runtimes whose launches serve /v1/realtime natively.
+type RealtimeServer interface {
+	Realtime(params map[string]string, d *v1.Descriptor) *RealtimeTraits
+}
+
+// PopulateAudioInventory captures audio, speech, transcription, and realtime traits once onto inv.Audio
 // so query-time callers read persisted capabilities without re-reading disk files or manifests.
 // Returns any live SpeechQuery probes the runtime wants executed against the ready endpoint.
 func PopulateAudioInventory(rt Runtime, params map[string]string, d *v1.Descriptor, install *v1.Install, inv *v1.RuntimeInventory) []SpeechQuery {
@@ -234,6 +285,17 @@ func PopulateAudioInventory(rt Runtime, params map[string]string, d *v1.Descript
 	}
 	var ac *v1.AudioCapabilities
 	var queries []SpeechQuery
+	ensureAC := func() {
+		if ac == nil {
+			ac = &v1.AudioCapabilities{Chats: true}
+		}
+	}
+	addCap := func(capName string) {
+		ensureAC()
+		if !slices.Contains(ac.Capabilities, capName) {
+			ac.Capabilities = append(ac.Capabilities, capName)
+		}
+	}
 	if a, ok := rt.(AudioServer); ok {
 		caps, chats := a.Audio(params, inv)
 		if len(caps) > 0 || !chats || !IsOpaque(rt) {
@@ -246,18 +308,20 @@ func PopulateAudioInventory(rt Runtime, params map[string]string, d *v1.Descript
 				by.InstallSpeech(install, traits)
 			}
 			queries = traits.Queries
-			if ac == nil {
-				ac = &v1.AudioCapabilities{Chats: true}
-			}
+			addCap(CapabilitySpeech)
 			ac.Speech = traits.ToProto()
 		}
 	}
 	if tr, ok := rt.(TranscriptionServer); ok {
 		if traits := tr.Transcription(params, d); traits != nil {
-			if ac == nil {
-				ac = &v1.AudioCapabilities{Chats: true}
-			}
+			addCap(CapabilityTranscription)
 			ac.Transcription = traits.ToProto()
+		}
+	}
+	if rts, ok := rt.(RealtimeServer); ok {
+		if traits := rts.Realtime(params, d); traits != nil {
+			addCap(CapabilityRealtime)
+			ac.Realtime = traits.ToProto()
 		}
 	}
 	if ac != nil {

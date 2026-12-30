@@ -20,6 +20,20 @@ enum ParamType {
   PARAM_TYPE_FLOAT = 3;
   PARAM_TYPE_BOOL = 4;
   PARAM_TYPE_PATH = 5;
+  // Masked secret value sealed at rest and never returned in API responses or logs.
+  PARAM_TYPE_SECRET = 6;
+}
+
+// Nebu resource kind a parameter references, rendered as a live picker and resolved in launch manifests.
+enum ParamRef {
+  PARAM_REF_UNSPECIFIED = 0;
+  PARAM_REF_ROUTE = 1;
+  PARAM_REF_SLOT = 2;
+  PARAM_REF_MODEL = 3;
+  PARAM_REF_VOICE = 4;
+  PARAM_REF_TOOL_SERVER = 5;
+  PARAM_REF_RUNTIME = 6;
+  PARAM_REF_DEVICE = 7;
 }
 
 // Instance and gateway wire protocols.
@@ -89,6 +103,12 @@ message Param {
   string placeholder = 24;
   // Values of an INT or FLOAT param that stand for a state instead of a quantity, such as -1 for no limit
   repeated ParamName names = 25;
+  // Typed reference to a live Nebu resource (route, slot, model, voice, tool_server, runtime, device).
+  ParamRef ref = 26;
+  // Optional capability, modality, or kind filter for ref pickers (e.g. "completion", "speech", "realtime", "gpu").
+  string ref_filter = 27;
+  // Whether a ref or choices parameter accepts multiple comma-separated selections.
+  bool multi = 28;
 }
 
 // Special numeric value displayed as a label and excluded from the slider range.
@@ -220,6 +240,26 @@ message TranscriptionCapabilities {
   repeated string formats = 6;
 }
 
+// Native realtime streaming capabilities captured from a launch's runtime.
+message RealtimeCapabilities {
+  // Upstream WebSocket path on the runtime (defaults to "/v1/realtime").
+  string path = 1;
+  // Supported WebSocket subprotocols (defaults to ["realtime"]).
+  repeated string subprotocols = 2;
+  // Whether the runtime speaks Nebu's universal modality stream envelope (input_stream.* / output_stream.*).
+  bool stream_envelope = 3;
+  // Whether the gateway resolves saved Nebu /voices into reference clips on session.update.
+  bool voice_resolution = 4;
+  // Input stream channel names or MIME families accepted (e.g. "audio", "camera", "screen", "image/*").
+  repeated string input_channels = 5;
+  // Output stream channel names or MIME families emitted (e.g. "audio", "text", "image/*").
+  repeated string output_channels = 6;
+  // Whether the runtime supports mid-call switching between spoken and text-only replies.
+  bool text_toggle = 7;
+  // Whether the runtime emits live streaming tool call events (tool_call.*).
+  bool streaming_tools = 8;
+}
+
 // Speech, transcription, and realtime capabilities of a launch.
 message AudioCapabilities {
   // Capabilities: speech, transcription, realtime.
@@ -228,6 +268,7 @@ message AudioCapabilities {
   bool chats = 2;
   SpeechCapabilities speech = 3;
   TranscriptionCapabilities transcription = 4;
+  RealtimeCapabilities realtime = 5;
 }
 
 // Reasoning effort capabilities of a launch or relay model.
@@ -270,6 +311,37 @@ message CustomOperationInfo {
   string output_media_type = 8;
 }
 
+// Advertised protocol endpoint spoken by a runtime, standard or custom.
+message ProtocolEndpoint {
+  // Protocol identifier (e.g. "openai.chat", "openai.realtime", "mcp", "a2a", or a vendor URI).
+  string id = 1;
+  // Wire transport: http, sse, websocket, h2c, grpc, webrtc, tcp, udp.
+  string transport = 2;
+  // Named port from ports (defaults to the primary HTTP port).
+  string port = 3;
+  // Path relative to /v1/routes/{route} (e.g. "/v1/realtime", "/mcp", "/stream").
+  string path = 4;
+  // Supported WebSocket subprotocols or ALPN tokens.
+  repeated string subprotocols = 5;
+  // Supported MIME types for payloads carried on this endpoint.
+  repeated string mime_types = 6;
+  // Optional open-ended JSON object describing protocol-specific capabilities or options.
+  string features_json = 7;
+}
+
+// Specialized web UI surface exposed by a custom runtime and mounted inside Nebu via /v1/routes/{route}.
+message CustomSurface {
+  string id = 1;
+  string label = 2;
+  // Presentation hint: "tab", "panel", or "external".
+  string kind = 3;
+  // Named port from ports (defaults to the primary HTTP port).
+  string port = 4;
+  // Path served on the runtime port (e.g. "/", "/viewer").
+  string path = 5;
+  string description = 6;
+}
+
 // Black-box capabilities and bindings reported by a custom runtime launch.
 message CustomInventory {
   bool stdin = 1;
@@ -281,6 +353,18 @@ message CustomInventory {
   string tool_server = 7;
   bool model_route = 8;
   ApiFlavor wire_flavor = 9;
+  // Declared or self-reported interactive UI surfaces mounted under /v1/routes/{route}.
+  repeated CustomSurface surfaces = 10;
+  // Self-reported startup or runtime phase (e.g. "loading", "ready", "indexing").
+  string phase = 11;
+  // Self-reported progress fraction in [0, 1].
+  double progress = 12;
+  // Human-readable self-reported status message.
+  string status_message = 13;
+  // Self-reported custom numeric metrics.
+  map<string, double> custom_metrics = 14;
+  // Arbitrary self-reported JSON metadata object.
+  string metadata_json = 15;
 }
 
 // Launch capabilities shown in routes and model listings.
@@ -304,6 +388,14 @@ message RuntimeInventory {
   ReasoningCapabilities reasoning = 8;
   // Black-box custom runtime ports, exposures, stdin, and discovered operations.
   CustomInventory custom = 9;
+  // Open-ended capability identifiers (e.g. "completion", "tools", "speech", "realtime", "3d", or vendor IDs).
+  repeated string capabilities = 10;
+  // Input modalities or MIME types accepted by this launch.
+  repeated string input_modalities = 11;
+  // Output modalities or MIME types emitted by this launch.
+  repeated string output_modalities = 12;
+  // Advertised protocol endpoints (standard or custom) reachable through /v1/routes/{route}.
+  repeated ProtocolEndpoint protocols = 13;
 }
 
 // Runtime definition.
@@ -326,6 +418,8 @@ message Runtime {
   repeated ModelKind kinds = 12;
   // True for user-defined or generic black-box custom runtimes.
   bool custom = 13;
+  // Stored model mode for custom runtimes: "optional", "required", or "none". Empty for built-in runtimes.
+  string model_mode = 14;
 }
 
 // Lists formats

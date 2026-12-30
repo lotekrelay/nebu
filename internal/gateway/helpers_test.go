@@ -226,6 +226,8 @@ type setup struct {
 	defaults *v1.VoiceDefaults
 	// Optional logger override for tests inspecting emitted slog records
 	log *slog.Logger
+	// Optional persistent runtime blob directory for restart persistence tests
+	blobDir string
 }
 
 func newHarness(t *testing.T, opts ...func(*setup)) *harness {
@@ -291,7 +293,7 @@ func newHarness(t *testing.T, opts ...func(*setup)) *harness {
 		Config: Config{
 			Keys: s.keys, Policy: s.policy, OutputTokens: 64, Flow: flow,
 			Retry: Retry{Shed: time.Second, Unavailable: 2 * time.Second}, TraceRetention: 24 * time.Hour, TraceRing: 64,
-			Version: "test", Interval: 50 * time.Millisecond, Chain: s.chain,
+			Version: "test", Interval: 50 * time.Millisecond, Chain: s.chain, BlobDir: s.blobDir,
 		},
 	})
 	if err != nil {

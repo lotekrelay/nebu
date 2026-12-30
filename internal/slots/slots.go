@@ -83,6 +83,8 @@ type Manager struct {
 	Log   *slog.Logger
 	// The conductor, set by the daemon once formations exist
 	Formations Formations
+	// Sealer encrypts and decrypts PARAM_TYPE_SECRET values at rest; defaults to an ephemeral key if nil.
+	Sealer *db.Sealer
 
 	mu    sync.Mutex
 	slots map[string]*v1.Slot
@@ -610,10 +612,125 @@ func (m *Manager) Settle(id string, run *v1.RunRequest) error {
 	if err != nil {
 		return err
 	}
-	if settle(proto.Clone(s).(*v1.Slot), run, false) {
-		m.take(s.GetId(), run, false)
+	cleanRun := proto.Clone(run).(*v1.RunRequest)
+	rtID := cmp.Or(cleanRun.GetRuntimeId(), s.GetRuntimeId())
+	cleanParams, toStore, _ := m.extractSecrets(rtID, cleanRun.GetParams(), nil, nil)
+	cleanRun.Params = cleanParams
+	if len(toStore) > 0 {
+		if sealed, serr := m.sealMap(s.GetId(), toStore); serr == nil {
+			_ = m.DB.PutSlotSecrets(context.Background(), s.GetId(), sealed, nil, time.Now())
+			if keys, kerr := m.DB.SlotSecretKeys(context.Background(), s.GetId()); kerr == nil {
+				m.update(s.GetId(), func(sl *v1.Slot) { sl.SecretKeys = keys })
+			}
+		}
+	}
+	if settle(proto.Clone(s).(*v1.Slot), cleanRun, false) {
+		m.take(s.GetId(), cleanRun, false)
 	}
 	return nil
+}
+
+// SlotSecrets decrypts and returns the sealed secret parameter values stored for slotID.
+func (m *Manager) SlotSecrets(ctx context.Context, slotID string) (map[string]string, error) {
+	if slotID == "" || m.DB == nil {
+		return nil, nil
+	}
+	raw, err := m.DB.SlotSecrets(ctx, slotID)
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	sealer := m.sealer()
+	out := make(map[string]string, len(raw))
+	for k, ct := range raw {
+		val, err := sealer.Open("slot:"+slotID+":"+k, ct)
+		if err != nil {
+			return nil, fmt.Errorf("open secret %q on slot %s: %w", k, slotID, err)
+		}
+		out[k] = val
+	}
+	return out, nil
+}
+
+func (m *Manager) sealer() *db.Sealer {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Sealer == nil {
+		m.Sealer = db.NewEphemeralSealer()
+	}
+	return m.Sealer
+}
+
+func (m *Manager) sealMap(slotID string, plain map[string]string) (map[string]string, error) {
+	sealer := m.sealer()
+	out := make(map[string]string, len(plain))
+	for k, v := range plain {
+		ct, err := sealer.Seal("slot:"+slotID+":"+k, v)
+		if err != nil {
+			return nil, fmt.Errorf("seal secret %q: %w", k, err)
+		}
+		out[k] = ct
+	}
+	return out, nil
+}
+
+func (m *Manager) secretParamNames(runtimeID string) map[string]bool {
+	if runtimeID == "" || m.Instances == nil || m.Instances.Runtimes == nil {
+		return nil
+	}
+	rt, err := m.Instances.Runtimes.Get(runtimeID)
+	if err != nil {
+		return nil
+	}
+	return runtimes.SecretParamNames(rt)
+}
+
+func (m *Manager) extractSecrets(runtimeID string, params, explicitSecrets map[string]string, clearKeys []string) (cleanParams map[string]string, toStore map[string]string, toClear []string) {
+	secretNames := m.secretParamNames(runtimeID)
+	if len(params) > 0 {
+		cleanParams = make(map[string]string, len(params))
+		for k, v := range params {
+			if secretNames[k] {
+				if v != "" && v != redact.Placeholder {
+					if toStore == nil {
+						toStore = map[string]string{}
+					}
+					toStore[k] = v
+				}
+				continue
+			}
+			cleanParams[k] = v
+		}
+	}
+	for k, v := range explicitSecrets {
+		k = strings.TrimSpace(k)
+		if k == "" || v == "" || v == redact.Placeholder {
+			continue
+		}
+		if toStore == nil {
+			toStore = map[string]string{}
+		}
+		toStore[k] = v
+		delete(cleanParams, k)
+	}
+	for _, k := range clearKeys {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		toClear = append(toClear, k)
+		delete(toStore, k)
+		delete(cleanParams, k)
+	}
+	return cleanParams, toStore, toClear
+}
+
+func sortedSecretKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // Checks a pinned install exists and belongs to the slot's runtime, returning the runtime an install alone names
@@ -881,6 +998,7 @@ func (m *Manager) Create(ctx context.Context, req *v1.CreateSlotRequest) (*v1.Sl
 		return nil, err
 	}
 	now := timestamppb.Now()
+	cleanParams, toStore, _ := m.extractSecrets(runtime, req.GetParams(), req.GetSecrets(), nil)
 	s := &v1.Slot{
 		Id:          db.NewID(),
 		Name:        name,
@@ -893,7 +1011,7 @@ func (m *Manager) Create(ctx context.Context, req *v1.CreateSlotRequest) (*v1.Sl
 		PoolBytes:   caps,
 		RuntimeId:   runtime,
 		InstallId:   req.GetInstallId(),
-		Params:      req.GetParams(),
+		Params:      cleanParams,
 		Args:        args,
 		Policy:      req.GetPolicy(),
 		Profile:     req.GetProfile(),
@@ -901,6 +1019,15 @@ func (m *Manager) Create(ctx context.Context, req *v1.CreateSlotRequest) (*v1.Sl
 		CreatedAt:   now,
 		UpdatedAt:   now,
 		Meta:        &v1.ObjectMeta{Generation: 1, CreatedAt: now, UpdatedAt: now},
+	}
+	var sealed map[string]string
+	if len(toStore) > 0 {
+		var serr error
+		sealed, serr = m.sealMap(s.GetId(), toStore)
+		if serr != nil {
+			return nil, serr
+		}
+		s.SecretKeys = sortedSecretKeys(toStore)
 	}
 	m.mu.Lock()
 	if m.slots == nil {
@@ -917,6 +1044,11 @@ func (m *Manager) Create(ctx context.Context, req *v1.CreateSlotRequest) (*v1.Sl
 		delete(m.slots, s.GetId())
 		m.mu.Unlock()
 		return nil, err
+	}
+	if len(sealed) > 0 {
+		if err := m.DB.PutSlotSecrets(ctx, s.GetId(), sealed, nil, now.AsTime()); err != nil {
+			return nil, err
+		}
 	}
 	m.Events.Publish(v1.EventKind_EVENT_KIND_SLOT, v1.EventAction_EVENT_ACTION_CREATED, s.GetId(), Sanitize(snapshot))
 	if req.GetPosition() > 0 {
@@ -1052,8 +1184,26 @@ func (m *Manager) Update(ctx context.Context, req *v1.UpdateSlotRequest) (*v1.Sl
 			return nil, fmt.Errorf("%w: slot %s is swapping, rename it once that settles", ErrSlot, s.GetName())
 		}
 	}
-	params := preserveSlotParams(req.GetParams(), s.GetParams())
+	cleanParams, toStore, toClear := m.extractSecrets(cmp.Or(runtime, s.GetRuntimeId()), req.GetParams(), req.GetSecrets(), req.GetClearSecrets())
+	params := preserveSlotParams(cleanParams, s.GetParams())
 	args = preserveSlotArgs(args, s.GetArgs())
+	var secretKeys []string
+	if len(toStore) > 0 || len(toClear) > 0 {
+		sealed, serr := m.sealMap(s.GetId(), toStore)
+		if serr != nil {
+			return nil, serr
+		}
+		if err := m.DB.PutSlotSecrets(ctx, s.GetId(), sealed, toClear, time.Now()); err != nil {
+			return nil, err
+		}
+		keys, kerr := m.DB.SlotSecretKeys(ctx, s.GetId())
+		if kerr != nil {
+			return nil, kerr
+		}
+		secretKeys = keys
+	} else {
+		secretKeys = slices.Clone(s.GetSecretKeys())
+	}
 	next := m.update(s.GetId(), func(sl *v1.Slot) {
 		sl.Name = name
 		sl.Description = strings.TrimSpace(req.GetDescription())
@@ -1067,6 +1217,7 @@ func (m *Manager) Update(ctx context.Context, req *v1.UpdateSlotRequest) (*v1.Sl
 		sl.RuntimeId = runtime
 		sl.InstallId = req.GetInstallId()
 		sl.Params = params
+		sl.SecretKeys = secretKeys
 		sl.Args = args
 		sl.Policy = req.GetPolicy()
 		sl.Profile = req.GetProfile()

@@ -71,6 +71,31 @@ func String(s string) string {
 	return out
 }
 
+// WithSecrets returns a scrubber that replaces exact occurrences of each non-trivial
+// secret value (length >= 4) with [Placeholder] and then applies [String].
+func WithSecrets(secrets []string) func(string) string {
+	var clean []string
+	for _, s := range secrets {
+		if len(s) >= 4 {
+			clean = append(clean, s)
+		}
+	}
+	if len(clean) == 0 {
+		return String
+	}
+	pairs := make([]string, 0, len(clean)*2)
+	for _, s := range clean {
+		pairs = append(pairs, s, Placeholder)
+	}
+	repl := strings.NewReplacer(pairs...)
+	return func(line string) string {
+		if line == "" {
+			return ""
+		}
+		return String(repl.Replace(line))
+	}
+}
+
 // URL masks credentials, Discord and Slack webhook tokens, and secret query
 // parameters in raw while keeping the scheme, host, and non-secret path intact.
 // Non-URL inputs fall back to [String].

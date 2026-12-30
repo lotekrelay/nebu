@@ -68,6 +68,8 @@ enum EventKind {
   EVENT_KIND_MORPHEUS_SESSION = 28;
   // A custom runtime definition created, updated, or deleted
   EVENT_KIND_CUSTOM_RUNTIME = 29;
+  // A structured notification emitted by a running runtime via /_runtime/self/notify
+  EVENT_KIND_RUNTIME_NOTIFICATION = 30;
 }
 
 // How it changed
@@ -115,6 +117,7 @@ message Event {
     BenchmarkRun benchmark = 36;
     MorpheusSession morpheus_session = 37;
     CustomRuntime custom_runtime = 38;
+    RuntimeNotification runtime_notification = 39;
   }
 }
 

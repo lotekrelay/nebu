@@ -398,8 +398,16 @@ func checkRefs(params []*v1.Param) error {
 	return nil
 }
 
-// Validates numeric bounds, positive steps, names, and placeholders only on non bool params without a default
+// Validates numeric bounds, positive steps, names, secret defaults, ref types, and placeholders
 func checkForm(p *v1.Param) error {
+	if p.GetType() == v1.ParamType_PARAM_TYPE_SECRET && strings.TrimSpace(p.GetDefault()) != "" {
+		return fmt.Errorf("param %s: secret params cannot declare a plaintext default", p.GetName())
+	}
+	if p.GetRef() != v1.ParamRef_PARAM_REF_UNSPECIFIED &&
+		p.GetType() != v1.ParamType_PARAM_TYPE_UNSPECIFIED &&
+		p.GetType() != v1.ParamType_PARAM_TYPE_STRING {
+		return fmt.Errorf("param %s: ref applies to string params only", p.GetName())
+	}
 	if p.GetPlaceholder() != "" && (p.GetDefault() != "" || p.GetType() == v1.ParamType_PARAM_TYPE_BOOL) {
 		return fmt.Errorf("param %s: a placeholder belongs to a param with no default that is not a bool", p.GetName())
 	}
@@ -801,6 +809,16 @@ func Describe(rt Runtime) *v1.Runtime {
 		Remote:       rt.Remote(),
 		Custom:       IsOpaque(rt),
 	}
+	if spec := EffectiveCustomSpec(rt, nil); spec != nil {
+		switch spec.GetLaunch().GetModel() {
+		case v1.CustomModelMode_CUSTOM_MODEL_MODE_REQUIRED:
+			out.ModelMode = "required"
+		case v1.CustomModelMode_CUSTOM_MODEL_MODE_NONE:
+			out.ModelMode = "none"
+		default:
+			out.ModelMode = "optional"
+		}
+	}
 	for _, m := range rt.Methods() {
 		out.Methods = append(out.Methods, &v1.InstallMethod{Id: m.ID, Description: m.Description, Kind: m.Kind, Binaries: m.Binaries, Releases: m.Releases, RecipeId: m.RecipeID})
 	}
@@ -928,6 +946,37 @@ func ParamsForInstall(rt Runtime, in *v1.Install) []*v1.Param {
 		}
 		if f, ok := flags[p.GetName()]; ok && f != "" {
 			p.Flag = f
+		}
+	}
+	return out
+}
+
+// SecretParamNames returns the names of every PARAM_TYPE_SECRET parameter declared by rt.
+func SecretParamNames(rt Runtime) map[string]bool {
+	if rt == nil {
+		return nil
+	}
+	var out map[string]bool
+	for _, p := range rt.Params() {
+		if p.GetType() == v1.ParamType_PARAM_TYPE_SECRET {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[p.GetName()] = true
+		}
+	}
+	return out
+}
+
+// RefParams returns every parameter declared by rt that references a Nebu resource.
+func RefParams(rt Runtime) []*v1.Param {
+	if rt == nil {
+		return nil
+	}
+	var out []*v1.Param
+	for _, p := range rt.Params() {
+		if p.GetRef() != v1.ParamRef_PARAM_REF_UNSPECIFIED {
+			out = append(out, p)
 		}
 	}
 	return out

@@ -96,6 +96,8 @@ message CustomLaunchSpec {
   uint32 prepare_timeout_ms = 14;
   // Binary names searched on PATH when adopting an install.
   repeated string install_binaries = 15;
+  // Skip inspecting the stored model's chat template even when wire_flavor is OpenAI/Anthropic/Ollama.
+  bool skip_template = 16;
 }
 
 // One named network port a custom runtime listens on.
@@ -252,6 +254,19 @@ message CustomOperation {
   uint32 timeout_ms = 14;
 }
 
+// Access level for Nebu's own MCP control-plane tools bridged into /_runtime/tools.
+enum CustomNebuToolsPolicy {
+  CUSTOM_NEBU_TOOLS_POLICY_UNSPECIFIED = 0;
+  // Do not expose Nebu's own MCP tools (default).
+  CUSTOM_NEBU_TOOLS_POLICY_NONE = 1;
+  // Expose read-only Nebu introspection tools (host_profile, list_slots, list_routes, list_models, benchmarks, etc.).
+  CUSTOM_NEBU_TOOLS_POLICY_READ_ONLY = 2;
+  // Expose only the Nebu MCP tools named in nebu_tool_allowlist.
+  CUSTOM_NEBU_TOOLS_POLICY_ALLOWLIST = 3;
+  // Expose all Nebu MCP tools, including operational actions.
+  CUSTOM_NEBU_TOOLS_POLICY_OPERATE = 4;
+}
+
 // Optional domain-agnostic self-description for tool bridging and UI runner generation.
 message CustomInterface {
   // OpenAPI 3.x JSON path probed on readiness (e.g. "/openapi.json").
@@ -264,6 +279,12 @@ message CustomInterface {
   repeated CustomOperation operations = 5;
   // Expose discovered or declared operations as a virtual tool server ("route:<name>").
   optional bool expose_as_tool_server = 6;
+  // Optional HTTP GET JSON manifest path probed on readiness for dynamic inventory overrides.
+  string manifest_path = 7;
+  // Named port serving manifest_path (defaults to the primary HTTP port).
+  string manifest_port = 8;
+  // Specialized web UI surfaces mounted inside Nebu via /v1/routes/{route}.
+  repeated CustomSurface surfaces = 9;
 }
 
 // Outbound nebu capabilities injected into the runtime process via scoped NEBU_* environment variables.
@@ -278,6 +299,74 @@ message CustomInject {
   bool blobs = 4;
   // Write a structured launch manifest JSON file and expose its path as NEBU_LAUNCH_FILE.
   bool launch_manifest = 5;
+  // Scoped access to Nebu's own MCP tools bridged into /_runtime/tools and /_runtime/tools/mcp.
+  CustomNebuToolsPolicy nebu_tools = 6;
+  // Specific Nebu MCP tool names exposed when nebu_tools is allowlist (or added alongside read_only).
+  repeated string nebu_tool_allowlist = 7;
+  // Scoped read and live SSE event access on /_runtime/control/*: host, routes, slots, instances, models, voices, events, or *.
+  repeated string control = 8;
+}
+
+// Native realtime WebSocket endpoint declaration for a custom runtime.
+message CustomRealtime {
+  // Enables native /v1/realtime passthrough capability on this custom runtime.
+  bool enabled = 1;
+  // Upstream WebSocket path on the runtime (defaults to "/v1/realtime").
+  string path = 2;
+  // Supported WebSocket subprotocols (defaults to ["realtime"]).
+  repeated string subprotocols = 3;
+  // Whether the runtime speaks Nebu's universal modality stream envelope (input_stream.* / output_stream.*).
+  bool stream_envelope = 4;
+  // Resolve saved Nebu /voices into reference clips on session.update (defaults true when unset).
+  optional bool voice_resolution = 5;
+  // Input stream channels or MIME types supported during a live session (e.g. "audio", "camera", "screen").
+  repeated string input_channels = 6;
+  // Output stream channels or MIME types emitted during a live session (e.g. "audio", "text").
+  repeated string output_channels = 7;
+  // Whether the runtime also serves chat completions alongside realtime (defaults true when unset).
+  optional bool chats = 8;
+  // Whether the runtime supports mid-call switching between spoken and text-only replies.
+  bool text_toggle = 9;
+  // Whether the runtime emits live streaming tool call events (tool_call.*).
+  bool streaming_tools = 10;
+}
+
+// Speech transcription (ASR) endpoint declaration for a custom runtime exposing /v1/audio/transcriptions.
+message CustomTranscription {
+  // Enables transcription (ASR) capability on this custom runtime.
+  bool enabled = 1;
+  // Supported language codes or names. Empty means unrestricted or unspecified.
+  repeated string languages = 2;
+  // Whether /v1/audio/translations is supported.
+  bool translates = 3;
+  // Whether streaming transcription responses are supported.
+  bool streams = 4;
+  // Whether segment or word timestamps are supported.
+  bool timestamps = 5;
+  // Whether the endpoint only accepts WAV audio so the gateway transcodes other formats first.
+  bool wav_only = 6;
+  // Response formats supported (json, text, verbose_json, srt, vtt). Empty means all.
+  repeated string formats = 7;
+  // Whether this runtime also serves chat completions alongside transcription (defaults false).
+  bool chats = 8;
+}
+
+// Structured notification emitted by a running runtime via /_runtime/self/notify.
+message RuntimeNotification {
+  string instance_id = 1;
+  string route_name = 2;
+  string runtime_id = 3;
+  // Severity level: "info", "warning", or "error".
+  string level = 4;
+  string title = 5;
+  string body = 6;
+  // Optional relative UI link or external URL.
+  string link = 7;
+  // Optional blob ID reference from /v1/blobs/{id}.
+  string blob_id = 8;
+  // Optional arbitrary JSON payload.
+  string data_json = 9;
+  google.protobuf.Timestamp at = 10;
 }
 
 // Speech (TTS) endpoint declaration for a custom runtime exposing an OpenAI-compatible /v1/audio/speech endpoint.
@@ -330,6 +419,18 @@ message CustomRuntimeSpec {
   repeated Param params = 10;
   repeated string requirements = 11;
   CustomSpeech speech = 12;
+  // Open-ended capability identifiers (e.g. "completion", "tools", "speech", "transcription", "realtime", "3d", or vendor IDs).
+  repeated string capabilities = 13;
+  // Open-ended input modalities or MIME types accepted by this runtime.
+  repeated string input_modalities = 14;
+  // Open-ended output modalities or MIME types emitted by this runtime.
+  repeated string output_modalities = 15;
+  // Open-ended protocol endpoints advertised in /v1/models and reachable via /v1/routes/{route}.
+  repeated ProtocolEndpoint protocols = 16;
+  // Native realtime WebSocket endpoint declaration.
+  CustomRealtime realtime = 17;
+  // Native transcription (ASR) endpoint declaration.
+  CustomTranscription transcription = 18;
 }
 
 // One file or directory inside a custom runtime bundle or slot workspace.

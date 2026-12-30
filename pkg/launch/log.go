@@ -50,6 +50,8 @@ type Log struct {
 	subs     map[chan struct{}]struct{}
 	// Logs every written line is copied into
 	tees []*Log
+	// Optional line scrubber applied before storing or teeing output.
+	scrub func(string) string
 }
 
 // Builds a log keeping the last capacity lines
@@ -57,10 +59,20 @@ func NewLog(capacity int) *Log {
 	return &Log{capacity: max(capacity, 1), subs: map[chan struct{}]struct{}{}}
 }
 
+// SetScrubber installs a line transformation applied before lines are stored or teed.
+func (l *Log) SetScrubber(fn func(string) string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.scrub = fn
+}
+
 // Appends one cleaned line and wakes followers
 func (l *Log) Write(line string) {
 	line = Clean(line)
 	l.mu.Lock()
+	if l.scrub != nil {
+		line = l.scrub(line)
+	}
 	defer l.mu.Unlock()
 	l.lines = append(l.lines, line)
 	if len(l.lines) > l.capacity {

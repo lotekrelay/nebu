@@ -77,6 +77,8 @@
 		installId = $bindable(''),
 		// Parameters & overrides
 		params = $bindable<Record<string, string>>({}),
+		secrets = $bindable<Record<string, string>>({}),
+		clearSecrets = $bindable<string[]>([]),
 		args = $bindable(''),
 		// Memory & mesh planning
 		free = $bindable(true),
@@ -106,6 +108,7 @@
 		// Derived status read back by Launch.svelte
 		remote = $bindable(false),
 		customRuntime = $bindable(false),
+		modelRequired = $bindable(true),
 		runtimesLoaded = $bindable(false),
 		runtimeSelected = $bindable(false)
 	}: {
@@ -118,6 +121,8 @@
 		runtimeId?: string;
 		installId?: string;
 		params?: Record<string, string>;
+		secrets?: Record<string, string>;
+		clearSecrets?: string[];
 		args?: string;
 		free?: boolean;
 		span?: string[];
@@ -142,6 +147,7 @@
 		initParams?: Record<string, string>;
 		remote?: boolean;
 		customRuntime?: boolean;
+		modelRequired?: boolean;
 		runtimesLoaded?: boolean;
 		runtimeSelected?: boolean;
 	} = $props();
@@ -257,12 +263,30 @@
 	const runtimeParams = $derived(selectedRuntime?.runtime?.params ?? []);
 	const isRemote = $derived(activeRuntime?.runtime?.remote === true);
 	const isCustom = $derived(activeRuntime?.runtime?.custom === true);
+	const customModelMode = $derived.by(() => {
+		if (!isCustom) return 'required';
+		const modeStr = activeRuntime?.runtime?.modelMode;
+		if (modeStr) return modeStr;
+		const specMode = live.customRuntimes.get(effectiveRuntimeId)?.spec?.launch?.model;
+		if (specMode === CustomModelMode.NONE) return 'none';
+		if (specMode === CustomModelMode.REQUIRED) return 'required';
+		return 'optional';
+	});
+	const modelDisallowed = $derived(isCustom && customModelMode === 'none');
+	const effectiveSecretKeys = $derived(isSlot ? (slot?.secretKeys ?? []) : (activeSlot?.secretKeys ?? []));
 
 	$effect(() => {
 		remote = isRemote;
 		customRuntime = isCustom;
+		modelRequired = !isCustom || customModelMode === 'required';
 		runtimesLoaded = runtimes !== undefined;
 		runtimeSelected = activeRuntime !== undefined;
+	});
+
+	$effect(() => {
+		if (!isSlot && modelDisallowed && modelPick) {
+			modelPick = undefined;
+		}
 	});
 
 	const provider = $derived(activeModel ? catalog.sources.find((s) => s.source?.id === activeModel.sourceId) : undefined);
@@ -308,8 +332,14 @@
 	// Compact override indicators for collapsed top-level sections
 	const envCount = $derived(Object.keys(paramsEnv(params)).length);
 	const overridesCount = $derived((args.trim() ? 1 : 0) + envCount);
+	const secretCount = $derived(
+		new Set([
+			...effectiveSecretKeys.filter((k) => !clearSecrets.includes(k)),
+			...Object.keys(secrets).filter((k) => secrets[k] !== '')
+		]).size
+	);
 	const setParamCount = $derived(
-		Object.entries(params).filter(([k, v]) => !isEnvParam(k) && v !== '').length + overridesCount
+		Object.entries(params).filter(([k, v]) => !isEnvParam(k) && v !== '').length + secretCount + overridesCount
 	);
 	const paramsNote = $derived(setParamCount > 0 ? `${setParamCount} set` : undefined);
 	const overridesNote = $derived(overridesCount > 0 ? `${overridesCount} set` : undefined);
@@ -785,7 +815,15 @@
 			<Collapse label="Parameters" note={paramsNote} heading indent={false}>
 				<div class="area-body">
 					{#if runtimeParams.length}
-						<ParamsForm params={runtimeParams} bind:values={params} supplied={plan?.params} states={paramStates} />
+						<ParamsForm
+							params={runtimeParams}
+							bind:values={params}
+							bind:secrets
+							secretKeys={effectiveSecretKeys}
+							bind:clearSecrets
+							supplied={plan?.params}
+							states={paramStates}
+						/>
 					{/if}
 					<div class="overrides" class:separated={runtimeParams.length > 0}>
 						<Collapse label="Runtime overrides" note={overridesNote} quiet indent={false}>
@@ -925,16 +963,18 @@
 {:else}
 	<div class="serve-form">
 		<div class="identity">
-			<Picker
-				bind:value={modelPick}
-				fetch={fetchModels}
-				label="Model"
-				info={fieldTip('model', 'Stored model weights to launch (optional for custom runtimes)')}
-				current={pickedModel ? modelPhrase(pickedModel) : undefined}
-				clearable
-				required={!isCustom}
-				unset={isCustom ? 'Optional for custom runtime' : undefined}
-			/>
+			{#if !modelDisallowed}
+				<Picker
+					bind:value={modelPick}
+					fetch={fetchModels}
+					label="Model"
+					info={fieldTip('model', modelRequired ? 'Stored model weights to launch' : 'Stored model weights to launch (optional for custom runtimes)')}
+					current={pickedModel ? modelPhrase(pickedModel) : undefined}
+					clearable
+					required={modelRequired}
+					unset={!modelRequired ? 'Optional for custom runtime' : undefined}
+				/>
+			{/if}
 			{#if parts.length || optionalDrafts.length}
 				<div class="rows">
 					{#each parts as p (p.slot)}

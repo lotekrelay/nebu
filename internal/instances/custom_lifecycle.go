@@ -25,6 +25,7 @@ import (
 	"github.com/lotekrelay/nebu/pkg/launch"
 	"github.com/lotekrelay/nebu/pkg/proc"
 	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/redact"
 	"github.com/lotekrelay/nebu/pkg/runtimes"
 	"github.com/lotekrelay/nebu/pkg/store"
 	"google.golang.org/protobuf/proto"
@@ -276,7 +277,7 @@ func customEndpointURL(proto v1.CustomPortProtocol, host string, port int) strin
 	}
 }
 
-func (m *Manager) writeLaunchManifest(rec *v1.Instance, input runtimes.Launch, ports map[string]int, env map[string]string) (string, error) {
+func (m *Manager) writeLaunchManifest(ctx context.Context, rt runtimes.Runtime, rec *v1.Instance, input runtimes.Launch, ports map[string]int, env map[string]string, secretKeys []string) (string, error) {
 	if m.Dir == "" {
 		return "", nil
 	}
@@ -289,9 +290,12 @@ func (m *Manager) writeLaunchManifest(rec *v1.Instance, input runtimes.Launch, p
 			safeEnv[k] = v
 		}
 	}
+	paramVals := stringParams(input.Params)
+	scope := runtimes.ScopeOf(input, &runtimes.Command{Params: paramVals, Ports: ports})
 	manifest := map[string]any{
 		"instance_id": rec.GetId(),
 		"name":        rec.GetName(),
+		"route_name":  rec.GetName(),
 		"slot_id":     rec.GetSlotId(),
 		"runtime_id":  rec.GetRuntimeId(),
 		"ports":       ports,
@@ -300,8 +304,33 @@ func (m *Manager) writeLaunchManifest(rec *v1.Instance, input runtimes.Launch, p
 		"cache_dir":   input.CacheDir,
 		"tmp_dir":     input.TmpDir,
 		"artifacts":   input.Artifacts,
-		"params":      stringParams(input.Params),
+		"params":      paramVals,
 		"env":         safeEnv,
+	}
+	if len(secretKeys) > 0 {
+		manifest["secret_keys"] = secretKeys
+	}
+	if scope.ModelInfo.Repo != "" || scope.Model != "" {
+		manifest["model_info"] = map[string]any{
+			"source_id":    scope.ModelInfo.SourceID,
+			"repo":         scope.ModelInfo.Repo,
+			"group":        scope.ModelInfo.Group,
+			"format_id":    scope.ModelInfo.FormatID,
+			"kind":         scope.ModelInfo.Kind,
+			"architecture": scope.ModelInfo.Architecture,
+			"quantization": scope.ModelInfo.Quantization,
+			"modalities":   scope.ModelInfo.Modalities,
+			"digest":       scope.ModelInfo.Digest,
+			"model_path":   scope.ModelPath,
+			"model_dir":    scope.ModelDir,
+		}
+	}
+	if m.ResolveRefs != nil && rt != nil {
+		if refParams := runtimes.RefParams(rt); len(refParams) > 0 {
+			if resolved := m.ResolveRefs(ctx, refParams, paramVals); len(resolved) > 0 {
+				manifest["refs"] = resolved
+			}
+		}
 	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -382,13 +411,27 @@ func (m *Manager) launchCustom(ctx context.Context, h *tasks.Handle, in *instanc
 		}
 	}
 
-	// Mint outbound runtime bridge env (NEBU_RUNTIME_TOKEN, NEBU_GATEWAY_URL, NEBU_TOOLS_*, NEBU_BLOBS_URL).
+	// Mint outbound runtime bridge env (NEBU_RUNTIME_TOKEN, NEBU_SELF_URL, NEBU_GATEWAY_URL, NEBU_TOOLS_*, NEBU_CONTROL_URL, NEBU_BLOBS_URL).
+	// Always mint when RuntimeEnv is wired so every custom runtime can use /_runtime/self/* (inventory, status, metrics, notify, secrets).
 	var runtimeEnv map[string]string
 	var revoke func()
-	if m.RuntimeEnv != nil && (spec.GetInject().GetGateway() || spec.GetInject().GetTools() || spec.GetInject().GetBlobs()) {
+	if m.RuntimeEnv != nil {
 		runtimeEnv, revoke = m.RuntimeEnv(ctx, rec, spec)
 	}
 	in.setCustomRevoke(revoke)
+	in.setCustomSecrets(p.secrets)
+
+	secretNames := runtimes.SecretParamNames(rt)
+	var secretKeys []string
+	var secretVals []string
+	for k, v := range p.secrets {
+		secretKeys = append(secretKeys, k)
+		if v != "" {
+			secretVals = append(secretVals, v)
+		}
+	}
+	slices.Sort(secretKeys)
+	secretScrub := redact.WithSecrets(secretVals)
 
 	var handle launch.Handle
 	var ports map[string]int
@@ -412,7 +455,7 @@ func (m *Manager) launchCustom(ctx context.Context, h *tasks.Handle, in *instanc
 		input.RuntimeEnv = maps.Clone(runtimeEnv)
 
 		if spec.GetInject().GetLaunchManifest() {
-			manifestPath, merr := m.writeLaunchManifest(rec, input, ports, runtimeEnv)
+			manifestPath, merr := m.writeLaunchManifest(ctx, rt, rec, input, ports, runtimeEnv, secretKeys)
 			if merr != nil {
 				m.release(in)
 				in.revokeCustom()
@@ -426,7 +469,18 @@ func (m *Manager) launchCustom(ctx context.Context, h *tasks.Handle, in *instanc
 			}
 		}
 
-		cmds, err := renderRanks(input, 1, rt.Launch, func(lin runtimes.Launch, cmd *runtimes.Command) error {
+		execInput := input
+		if len(p.secrets) > 0 {
+			execInput.Params = maps.Clone(input.Params)
+			if execInput.Params == nil {
+				execInput.Params = map[string]any{}
+			}
+			for k, v := range p.secrets {
+				execInput.Params[k] = v
+			}
+		}
+
+		cmds, err := renderRanks(execInput, 1, rt.Launch, func(lin runtimes.Launch, cmd *runtimes.Command) error {
 			return runtimes.Extend(lin, cmd, p.args())
 		})
 		if err != nil {
@@ -435,7 +489,19 @@ func (m *Manager) launchCustom(ctx context.Context, h *tasks.Handle, in *instanc
 			return err
 		}
 		rendered = cmds[0]
-		inv, _ := rt.Inventory(input, rendered.Params)
+		safeParams := maps.Clone(rendered.Params)
+		for k := range secretNames {
+			delete(safeParams, k)
+		}
+		for k := range p.secrets {
+			delete(safeParams, k)
+		}
+		safeCmd := make([]string, 0, 1+len(rendered.Args))
+		safeCmd = append(safeCmd, secretScrub(rendered.Command))
+		for _, a := range rendered.Args {
+			safeCmd = append(safeCmd, secretScrub(a))
+		}
+		inv, _ := rt.Inventory(input, safeParams)
 		if inv == nil {
 			inv = &v1.RuntimeInventory{}
 		}
@@ -444,8 +510,8 @@ func (m *Manager) launchCustom(ctx context.Context, h *tasks.Handle, in *instanc
 		in.setCustomRuntime(spec, ports, hosts, rendered.WorkDir, rendered.Env)
 		in.setHealth(customRoleHealth(spec))
 		in.update(func(r *v1.Instance) {
-			r.Params = rendered.Params
-			r.Command = append([]string{rendered.Command}, rendered.Args...)
+			r.Params = safeParams
+			r.Command = safeCmd
 			r.Endpoint = endpoint
 			r.Ranks = nil
 			r.InstallId = install.GetId()
@@ -645,6 +711,9 @@ func buildCustomInventory(spec *v1.CustomRuntimeSpec, ports map[string]int, host
 					inv.WireFlavor = ex.GetWireFlavor()
 				}
 			}
+		}
+		for _, sf := range spec.GetInterface().GetSurfaces() {
+			inv.Surfaces = append(inv.Surfaces, proto.Clone(sf).(*v1.CustomSurface))
 		}
 	}
 	return inv
@@ -1016,14 +1085,262 @@ func (in *instance) setCustomRevoke(fn func()) {
 	}
 }
 
+func (in *instance) setCustomSecrets(secrets map[string]string) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.customSecrets = maps.Clone(secrets)
+}
+
 func (in *instance) revokeCustom() {
 	in.mu.Lock()
 	fn := in.customRevoke
 	in.customRevoke = nil
+	in.customSecrets = nil
 	in.mu.Unlock()
 	if fn != nil {
 		fn()
 	}
+}
+
+// InstanceSecrets returns a copy of the decrypted runtime secrets active for instance id, or nil.
+func (m *Manager) InstanceSecrets(id string) map[string]string {
+	in, err := m.find(id)
+	if err != nil {
+		return nil
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if len(in.customSecrets) == 0 {
+		return nil
+	}
+	return maps.Clone(in.customSecrets)
+}
+
+// InventoryPatch carries partial live updates pushed via /_runtime/self/inventory or interface.manifest_path.
+type InventoryPatch struct {
+	ContextLength    *uint32                `json:"context_length,omitempty"`
+	Quantization     *string                `json:"quantization,omitempty"`
+	Accelerator      *string                `json:"accelerator,omitempty"`
+	ThroughputClass  *string                `json:"throughput_class,omitempty"`
+	Capabilities     []string               `json:"capabilities,omitempty"`
+	InputModalities  []string               `json:"input_modalities,omitempty"`
+	OutputModalities []string               `json:"output_modalities,omitempty"`
+	Modalities       []string               `json:"modalities,omitempty"`
+	Protocols        []*v1.ProtocolEndpoint `json:"protocols,omitempty"`
+	Surfaces         []*v1.CustomSurface    `json:"surfaces,omitempty"`
+	Voices           []*v1.ModelVoice       `json:"voices,omitempty"`
+	Reasoning        *v1.ReasoningCapabilities `json:"reasoning,omitempty"`
+	Metadata         map[string]any         `json:"metadata,omitempty"`
+}
+
+// PatchInventory merges a runtime's self-reported inventory overrides onto instance id and refreshes its published pool metadata.
+func (m *Manager) PatchInventory(ctx context.Context, id string, patch InventoryPatch) (*v1.RuntimeInventory, error) {
+	in, err := m.find(id)
+	if err != nil {
+		return nil, err
+	}
+	var updated *v1.RuntimeInventory
+	in.update(func(r *v1.Instance) {
+		if r.Inventory == nil {
+			r.Inventory = &v1.RuntimeInventory{}
+		}
+		applyInventoryPatch(r.Inventory, patch)
+		updated = proto.Clone(r.Inventory).(*v1.RuntimeInventory)
+	})
+	if in.isPublished() && m.Registrar != nil {
+		rec := in.snapshot()
+		if membership, merr := MembershipOf(in.rt, rec, "", m.AcceleratorOf(ctx, rec)); merr == nil {
+			if eps, eerr := m.endpoints(ctx, in); eerr == nil {
+				_ = m.Registrar.Publish(ctx, ownerOf(rec.GetId()), membership, eps)
+			}
+		}
+	}
+	return updated, nil
+}
+
+// UpdateSelfStatus updates self-reported startup/runtime phase, progress [0,1], and message on instance id.
+func (m *Manager) UpdateSelfStatus(id, phase string, progress float64, message string) error {
+	in, err := m.find(id)
+	if err != nil {
+		return err
+	}
+	if progress < 0 {
+		progress = 0
+	} else if progress > 1 {
+		progress = 1
+	}
+	var taskID string
+	in.update(func(r *v1.Instance) {
+		if r.Inventory == nil {
+			r.Inventory = &v1.RuntimeInventory{}
+		}
+		if r.Inventory.Custom == nil {
+			r.Inventory.Custom = &v1.CustomInventory{}
+		}
+		if phase != "" {
+			r.Inventory.Custom.Phase = phase
+		}
+		r.Inventory.Custom.Progress = progress
+		if message != "" {
+			r.Inventory.Custom.StatusMessage = message
+		}
+		taskID = r.GetTaskId()
+	})
+	if taskID != "" && m.Tasks != nil && (message != "" || progress > 0) {
+		msg := strings.TrimSpace(cmp.Or(message, phase))
+		if progress > 0 {
+			m.Tasks.SetProgress(taskID, uint64(progress*100), 100, msg)
+		} else if msg != "" {
+			m.Tasks.SetProgress(taskID, 0, 0, msg)
+		}
+	}
+	return nil
+}
+
+// UpdateSelfMetrics merges self-reported custom numeric metrics onto instance id.
+func (m *Manager) UpdateSelfMetrics(id string, metrics map[string]float64) error {
+	if len(metrics) == 0 {
+		return nil
+	}
+	in, err := m.find(id)
+	if err != nil {
+		return err
+	}
+	in.update(func(r *v1.Instance) {
+		if r.Inventory == nil {
+			r.Inventory = &v1.RuntimeInventory{}
+		}
+		if r.Inventory.Custom == nil {
+			r.Inventory.Custom = &v1.CustomInventory{}
+		}
+		if r.Inventory.Custom.CustomMetrics == nil {
+			r.Inventory.Custom.CustomMetrics = map[string]float64{}
+		}
+		for k, v := range metrics {
+			if k != "" {
+				r.Inventory.Custom.CustomMetrics[k] = v
+			}
+		}
+	})
+	return nil
+}
+
+func applyInventoryPatch(inv *v1.RuntimeInventory, patch InventoryPatch) {
+	if patch.ContextLength != nil {
+		inv.ContextLength = *patch.ContextLength
+	}
+	if patch.Quantization != nil {
+		inv.Quantization = strings.TrimSpace(*patch.Quantization)
+	}
+	if patch.Accelerator != nil {
+		inv.Accelerator = strings.TrimSpace(*patch.Accelerator)
+	}
+	if patch.ThroughputClass != nil {
+		inv.ThroughputClass = strings.TrimSpace(*patch.ThroughputClass)
+	}
+	if len(patch.Capabilities) > 0 {
+		inv.Capabilities = slices.Clone(patch.Capabilities)
+	}
+	if len(patch.InputModalities) > 0 {
+		inv.InputModalities = slices.Clone(patch.InputModalities)
+	}
+	if len(patch.OutputModalities) > 0 {
+		inv.OutputModalities = slices.Clone(patch.OutputModalities)
+	}
+	if len(patch.Modalities) > 0 {
+		inv.Modalities = slices.Clone(patch.Modalities)
+	} else if len(patch.InputModalities) > 0 || len(patch.OutputModalities) > 0 {
+		var merged []string
+		for _, m := range append(slices.Clone(inv.InputModalities), inv.OutputModalities...) {
+			if m != "" && !slices.Contains(merged, m) {
+				merged = append(merged, m)
+			}
+		}
+		inv.Modalities = merged
+	}
+	if len(patch.Protocols) > 0 {
+		inv.Protocols = make([]*v1.ProtocolEndpoint, 0, len(patch.Protocols))
+		for _, ep := range patch.Protocols {
+			if ep != nil && strings.TrimSpace(ep.GetId()) != "" {
+				inv.Protocols = append(inv.Protocols, proto.Clone(ep).(*v1.ProtocolEndpoint))
+			}
+		}
+	}
+	if len(patch.Surfaces) > 0 {
+		if inv.Custom == nil {
+			inv.Custom = &v1.CustomInventory{}
+		}
+		inv.Custom.Surfaces = make([]*v1.CustomSurface, 0, len(patch.Surfaces))
+		for _, sf := range patch.Surfaces {
+			if sf != nil && strings.TrimSpace(sf.GetId()) != "" {
+				inv.Custom.Surfaces = append(inv.Custom.Surfaces, proto.Clone(sf).(*v1.CustomSurface))
+			}
+		}
+	}
+	if len(patch.Voices) > 0 {
+		if inv.Audio == nil {
+			inv.Audio = &v1.AudioCapabilities{Chats: true}
+		}
+		if inv.Audio.Speech == nil {
+			inv.Audio.Speech = &v1.SpeechCapabilities{}
+		}
+		inv.Audio.Speech.Voices = make([]*v1.ModelVoice, 0, len(patch.Voices))
+		for _, v := range patch.Voices {
+			if v != nil && strings.TrimSpace(v.GetName()) != "" {
+				inv.Audio.Speech.Voices = append(inv.Audio.Speech.Voices, proto.Clone(v).(*v1.ModelVoice))
+			}
+		}
+	}
+	if patch.Reasoning != nil {
+		inv.Reasoning = proto.Clone(patch.Reasoning).(*v1.ReasoningCapabilities)
+	}
+	if len(patch.Metadata) > 0 {
+		if inv.Custom == nil {
+			inv.Custom = &v1.CustomInventory{}
+		}
+		if raw, err := json.Marshal(patch.Metadata); err == nil {
+			inv.Custom.MetadataJson = string(raw)
+		}
+	}
+}
+
+// probeCustomManifest fetches interface.manifest_path from a ready custom instance and applies its fields to inv.
+func probeCustomManifest(ctx context.Context, spec *v1.CustomRuntimeSpec, ports map[string]int, inv *v1.RuntimeInventory) {
+	mp := strings.TrimSpace(spec.GetInterface().GetManifestPath())
+	if mp == "" || inv == nil {
+		return
+	}
+	if !strings.HasPrefix(mp, "/") {
+		mp = "/" + mp
+	}
+	pName := cmp.Or(strings.TrimSpace(spec.GetInterface().GetManifestPort()), firstPortName(spec))
+	pnum := ports[pName]
+	if pnum <= 0 {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(rctx, http.MethodGet, fmt.Sprintf("http://%s%s", hostPort(bindHost, pnum), mp), nil)
+	if err != nil {
+		return
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return
+	}
+	var patch InventoryPatch
+	if err := json.Unmarshal(raw, &patch); err != nil {
+		return
+	}
+	applyInventoryPatch(inv, patch)
 }
 
 // customSleeper calls HTTP sleep/wake hooks declared in CustomLifecycle.Sleep.

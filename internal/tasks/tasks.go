@@ -240,6 +240,33 @@ func (m *Manager) List(activeOnly bool) []*v1.Task {
 	return out
 }
 
+// SetProgress updates progress fields on an active non-terminal task by ID.
+func (m *Manager) SetProgress(id string, done, total uint64, message string) {
+	if m == nil || id == "" {
+		return
+	}
+	e, err := m.entry(id)
+	if err != nil {
+		return
+	}
+	e.update(func(t *v1.Task) {
+		if terminal(t.GetState()) {
+			return
+		}
+		if t.Progress == nil {
+			t.Progress = &v1.TaskProgress{}
+		}
+		if total > 0 {
+			t.Progress.Done = done
+			t.Progress.Total = total
+			t.Progress.Unit = v1.ProgressUnit_PROGRESS_UNIT_STEPS
+		}
+		if message != "" {
+			t.Progress.Message = message
+		}
+	}, false)
+}
+
 // Requests cancellation and returns the current snapshot
 func (m *Manager) Cancel(id string) (*v1.Task, error) {
 	e, err := m.entry(id)

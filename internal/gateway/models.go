@@ -74,7 +74,8 @@ func (g *Gateway) capabilities(rt *v1.Route) []string {
 	pool, ok := g.routePool(rt)
 	isOpaque := (ok && g.runtimes.API(pool.Runtime) == v1.ApiFlavor_API_FLAVOR_OPAQUE) || rt.GetStatus().GetInventory().GetCustom() != nil
 	if isOpaque {
-		ci := rt.GetStatus().GetInventory().GetCustom()
+		inv := rt.GetStatus().GetInventory()
+		ci := inv.GetCustom()
 		wf := ci.GetWireFlavor()
 		if wf == v1.ApiFlavor_API_FLAVOR_UNSPECIFIED || wf == v1.ApiFlavor_API_FLAVOR_OPAQUE {
 			out := []string{"custom"}
@@ -84,6 +85,11 @@ func (g *Gateway) capabilities(rt *v1.Route) []string {
 			audio, _ := g.ownAudio(rt)
 			for _, cap := range audio {
 				if !slices.Contains(out, cap) {
+					out = append(out, cap)
+				}
+			}
+			for _, cap := range inv.GetCapabilities() {
+				if cap != "" && !slices.Contains(out, cap) {
 					out = append(out, cap)
 				}
 			}
@@ -101,10 +107,18 @@ func (g *Gateway) capabilities(rt *v1.Route) []string {
 			audio = append(audio, runtimes.CapabilityTranscription)
 			slices.Sort(audio)
 		}
+		var out []string
 		if chats {
-			return append([]string{"completion", "tools"}, audio...)
+			out = append([]string{"completion", "tools"}, audio...)
+		} else {
+			out = append([]string{}, audio...)
 		}
-		return audio
+		for _, cap := range rt.GetStatus().GetInventory().GetCapabilities() {
+			if cap != "" && !slices.Contains(out, cap) {
+				out = append(out, cap)
+			}
+		}
+		return out
 	}
 	out := []string{}
 	addModes := func(modes []string) {
@@ -359,13 +373,32 @@ func (g *Gateway) family(rt *v1.Route) string {
 
 // Context length, quantization, accelerator, modalities and throughput class of the launch serving a route
 func inventoryEntry(inv *v1.RuntimeInventory) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"context_length":   inv.GetContextLength(),
 		"quantization":     inv.GetQuantization(),
 		"accelerator":      inv.GetAccelerator(),
 		"modalities":       append([]string{}, inv.GetModalities()...),
 		"throughput_class": inv.GetThroughputClass(),
 	}
+	if mods := inv.GetInputModalities(); len(mods) > 0 {
+		out["input_modalities"] = append([]string{}, mods...)
+	}
+	if mods := inv.GetOutputModalities(); len(mods) > 0 {
+		out["output_modalities"] = append([]string{}, mods...)
+	}
+	if rt := inv.GetAudio().GetRealtime(); rt != nil {
+		out["realtime"] = map[string]any{
+			"path":             rt.GetPath(),
+			"subprotocols":     append([]string{}, rt.GetSubprotocols()...),
+			"stream_envelope":  rt.GetStreamEnvelope(),
+			"voice_resolution": rt.GetVoiceResolution(),
+			"input_channels":   append([]string{}, rt.GetInputChannels()...),
+			"output_channels":  append([]string{}, rt.GetOutputChannels()...),
+			"text_toggle":      rt.GetTextToggle(),
+			"streaming_tools":  rt.GetStreamingTools(),
+		}
+	}
+	return out
 }
 
 // The model an Ollama show request names under its older name field
@@ -399,6 +432,7 @@ func (g *Gateway) modelEntry(api v1.ApiFlavor, rt *v1.Route) map[string]any {
 	case v1.ApiFlavor_API_FLAVOR_ANTHROPIC:
 		return map[string]any{"id": rt.GetName(), "type": "model", "display_name": rt.GetName(), "created_at": created.UTC().Format(time.RFC3339), "inventory": inventoryEntry(inv)}
 	}
+	routeBase := routesProxyPrefix + url.PathEscape(rt.GetName())
 	entry := map[string]any{
 		"id":           rt.GetName(),
 		"object":       "model",
@@ -407,6 +441,61 @@ func (g *Gateway) modelEntry(api v1.ApiFlavor, rt *v1.Route) map[string]any {
 		"ready":        rt.GetStatus().GetState() == v1.RouteState_ROUTE_STATE_READY,
 		"capabilities": g.capabilities(rt),
 		"inventory":    inventoryEntry(inv),
+		"route_base":   routeBase,
+	}
+	if protos := inv.GetProtocols(); len(protos) > 0 {
+		list := make([]map[string]any, 0, len(protos))
+		for _, ep := range protos {
+			item := map[string]any{
+				"id":        ep.GetId(),
+				"transport": ep.GetTransport(),
+			}
+			if ep.GetPort() != "" {
+				item["port"] = ep.GetPort()
+			}
+			if ep.GetPath() != "" {
+				item["path"] = ep.GetPath()
+			}
+			if len(ep.GetSubprotocols()) > 0 {
+				item["subprotocols"] = append([]string{}, ep.GetSubprotocols()...)
+			}
+			if len(ep.GetMimeTypes()) > 0 {
+				item["mime_types"] = append([]string{}, ep.GetMimeTypes()...)
+			}
+			if raw := strings.TrimSpace(ep.GetFeaturesJson()); raw != "" {
+				var feat any
+				if json.Unmarshal([]byte(raw), &feat) == nil {
+					item["features"] = feat
+				}
+			}
+			list = append(list, item)
+		}
+		entry["protocols"] = list
+	}
+	if surfaces := inv.GetCustom().GetSurfaces(); len(surfaces) > 0 {
+		list := make([]map[string]any, 0, len(surfaces))
+		for _, sf := range surfaces {
+			base := routeBase
+			if sf.GetPort() != "" {
+				base = routeBase + "/ports/" + url.PathEscape(sf.GetPort())
+			}
+			sp := strings.TrimSpace(sf.GetPath())
+			if sp == "" {
+				sp = "/"
+			} else if !strings.HasPrefix(sp, "/") {
+				sp = "/" + sp
+			}
+			list = append(list, map[string]any{
+				"id":          sf.GetId(),
+				"label":       sf.GetLabel(),
+				"kind":        sf.GetKind(),
+				"port":        sf.GetPort(),
+				"path":        sp,
+				"url":         base + sp,
+				"description": sf.GetDescription(),
+			})
+		}
+		entry["surfaces"] = list
 	}
 	if r := g.reasoning(rt); r != nil {
 		entry["reasoning"] = r

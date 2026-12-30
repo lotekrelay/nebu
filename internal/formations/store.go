@@ -3,6 +3,7 @@ package formations
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -144,6 +145,15 @@ func (m *Manager) Dial(ctx context.Context, nodeID string) (string, *http.Client
 		return "", nil, err
 	}
 	return cl.Base, cl.HTTP, nil
+}
+
+// DialWebSocket returns the peer's base URL, mesh auth headers, and TLS configuration for forwarding WebSockets.
+func (m *Manager) DialWebSocket(ctx context.Context, nodeID string) (string, http.Header, *tls.Config, error) {
+	cl, err := m.Mesh.Client(ctx, nodeID)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return cl.Base, cl.Header.Clone(), cl.TLS, nil
 }
 
 // Pulls a model onto a member, mirroring the member's byte progress in one task here

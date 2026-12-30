@@ -303,6 +303,15 @@ CREATE TABLE slot_params (
   PRIMARY KEY (slot_id, name)
 );
 
+-- Encrypted secret parameter values belonging to a slot, sealed at rest with AES-256-GCM
+CREATE TABLE slot_secrets (
+  slot_id TEXT NOT NULL REFERENCES slots (id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  ciphertext TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (slot_id, name)
+);
+
 -- Extra public names a slot answers to, in list order, each taking limits and shaping from the slot it inherits
 CREATE TABLE slot_aliases (
   slot_id TEXT NOT NULL REFERENCES slots (id) ON DELETE CASCADE,

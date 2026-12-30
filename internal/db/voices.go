@@ -147,6 +147,17 @@ func (d *DB) FindVoice(ctx context.Context, owner ChatOwner, ref string) (*Voice
 	return one(rows, err, "voice", ref)
 }
 
+// ListAllVoices returns every saved voice on this daemon ordered by name, for trusted runtime control bridges.
+func (d *DB) ListAllVoices(ctx context.Context) ([]*VoiceRow, error) {
+	return list(ctx, d, `SELECT `+voiceColumns+` FROM voices ORDER BY shared DESC, name, created_at, id`, scanVoice)
+}
+
+// FindAnyVoice finds a voice by id or name across all saved voices, preferring shared ones.
+func (d *DB) FindAnyVoice(ctx context.Context, ref string) (*VoiceRow, error) {
+	rows, err := list(ctx, d, `SELECT `+voiceColumns+` FROM voices WHERE id = ? OR name = ? ORDER BY shared DESC, (id = ?) DESC, created_at, id LIMIT 1`, scanVoice, ref, ref, ref)
+	return one(rows, err, "voice", ref)
+}
+
 // The digests every voice's clip lives under, what the content store keeps through a sweep
 func (d *DB) VoiceDigests(ctx context.Context) ([]string, error) {
 	return d.strings(ctx, `SELECT DISTINCT digest FROM voices WHERE digest != '' ORDER BY digest`)

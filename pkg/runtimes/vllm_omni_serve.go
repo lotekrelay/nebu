@@ -42,6 +42,12 @@ func (VLLMOmni) Inventory(in Launch, params map[string]string) (*v1.RuntimeInven
 	if slices.Contains(tasks, "speech") {
 		inv.Modalities = append(inv.Modalities, ModalitySpeech)
 	}
+	if slices.Contains(tasks, "realtime") {
+		inv.Capabilities = append(inv.Capabilities, CapabilityRealtime)
+		if !slices.Contains(inv.Modalities, "audio") {
+			inv.Modalities = append(inv.Modalities, "audio")
+		}
+	}
 	if dtype := strings.TrimSpace(params["dtype"]); dtype != "" {
 		inv.Quantization = dtype
 	}
@@ -80,12 +86,27 @@ func (r VLLMOmni) LaunchSeat(in Launch) (*Command, error) {
 	return r.Launch(in)
 }
 
-func (VLLMOmni) Audio(_ map[string]string, inv *v1.RuntimeInventory) ([]string, bool) {
+func (VLLMOmni) Audio(params map[string]string, inv *v1.RuntimeInventory) ([]string, bool) {
 	var caps []string
 	if slices.Contains(inv.GetModalities(), ModalitySpeech) {
 		caps = append(caps, CapabilitySpeech)
 	}
-	return caps, slices.Contains(inv.GetModalities(), "text")
+	if slices.Contains(omniTasks(params), "realtime") || slices.Contains(inv.GetCapabilities(), CapabilityRealtime) {
+		caps = append(caps, CapabilityRealtime)
+	}
+	return caps, slices.Contains(inv.GetModalities(), "text") || slices.Contains(caps, CapabilityRealtime)
+}
+
+// Realtime reports native /v1/realtime support when vLLM-Omni advertises the realtime task.
+func (VLLMOmni) Realtime(params map[string]string, _ *v1.Descriptor) *RealtimeTraits {
+	if !slices.Contains(omniTasks(params), "realtime") {
+		return nil
+	}
+	return &RealtimeTraits{
+		Path:            "/v1/realtime",
+		Subprotocols:    []string{"realtime"},
+		VoiceResolution: true,
+	}
 }
 
 // The endpoint takes a clip, instructions, a language, a seed and extra params for every model and refuses what a
