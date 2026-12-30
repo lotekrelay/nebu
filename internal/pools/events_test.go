@@ -2,6 +2,7 @@ package pools
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -252,5 +253,52 @@ func TestSkipManagedProbeKeepsLocalInstancesReadyAndStillProbesRemoteAndStatic(t
 	m.SetReady(ctx, "i-local", true)
 	if rt, _ := m.Route("deepseek-unbound"); rt.GetStatus().GetState() != v1.RouteState_ROUTE_STATE_READY {
 		t.Fatalf("route state after SetReady(true) = %v, want READY", rt.GetStatus().GetState())
+	}
+}
+
+// A subscriber that subscribes and then reads the lock-free snapshot must never miss a concurrent scheduler config update
+func TestSubscribeBeforeSnapshotNeverMissesSchedulerConfig(t *testing.T) {
+	ctx := context.Background()
+	m, _, bus := newManager(t)
+	for i := range 30 {
+		name := fmt.Sprintf("cfg-%d", i)
+		subCtx, cancel := context.WithCancel(ctx)
+		started := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			close(started)
+			_, err := m.PutSchedulerConfig(ctx, &v1.SchedulerConfig{
+				Name: name,
+				Spec: &v1.SchedulerConfigSpec{Yaml: config.DefaultConfig},
+			})
+			done <- err
+		}()
+		<-started
+		sub := bus.Subscribe(subCtx, []v1.EventKind{v1.EventKind_EVENT_KIND_SCHEDULER_CONFIG})
+		_, seenInSnapshot := m.SchedulerConfig(name)
+		if err := <-done; err != nil {
+			cancel()
+			t.Fatalf("PutSchedulerConfig(%s): %v", name, err)
+		}
+		if !seenInSnapshot {
+			select {
+			case ev := <-sub.Events():
+				if ev.GetId() != name {
+					cancel()
+					t.Fatalf("unexpected event id %q, want %q", ev.GetId(), name)
+				}
+				if _, ok := m.SchedulerConfig(name); !ok {
+					cancel()
+					t.Fatalf("snapshot missing %s even after event arrived", name)
+				}
+			case <-time.After(time.Second):
+				cancel()
+				t.Fatalf("lost scheduler config %s between emitLocked and publishViewLocked", name)
+			}
+		}
+		cancel()
+		if _, err := m.DeleteSchedulerConfig(ctx, name); err != nil {
+			t.Fatalf("DeleteSchedulerConfig(%s): %v", name, err)
+		}
 	}
 }

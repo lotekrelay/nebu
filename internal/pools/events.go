@@ -23,9 +23,17 @@ type pendingEvent struct {
 	dirty bool
 }
 
-// Publishes an event now and restarts the record's coalescing window
+// An event staged under m.mu until publishViewLocked publishes the view carrying its state
+type queuedEvent struct {
+	kind   v1.EventKind
+	action v1.EventAction
+	id     string
+	record proto.Message
+}
+
+// Stages an event for delivery once publishViewLocked publishes m.view and restarts the record's coalescing window
 func (m *Manager) emitLocked(kind v1.EventKind, action v1.EventAction, id string, record proto.Message) {
-	m.bus.Publish(kind, action, id, record)
+	m.queued = append(m.queued, queuedEvent{kind: kind, action: action, id: id, record: record})
 	key := eventKey{kind: kind, id: id}
 	if action == v1.EventAction_EVENT_ACTION_DELETED {
 		if p := m.pending[key]; p != nil {
@@ -62,6 +70,7 @@ func (m *Manager) coalesceLocked(key eventKey) {
 		p.timer = nil
 		if !m.closed {
 			m.flushLocked(key, p)
+			m.flushQueuedLocked()
 		}
 	})
 }
@@ -95,8 +104,20 @@ func (m *Manager) flushLocked(key eventKey, p *pendingEvent) {
 	if record == nil {
 		return
 	}
-	m.bus.Publish(key.kind, v1.EventAction_EVENT_ACTION_UPDATED, key.id, record)
+	m.queued = append(m.queued, queuedEvent{kind: key.kind, action: v1.EventAction_EVENT_ACTION_UPDATED, id: key.id, record: record})
 	p.last = time.Now()
+}
+
+// Delivers every event staged by the mutation after m.view already holds its state
+func (m *Manager) flushQueuedLocked() {
+	if len(m.queued) == 0 {
+		return
+	}
+	queued := m.queued
+	m.queued = nil
+	for _, ev := range queued {
+		m.bus.Publish(ev.kind, ev.action, ev.id, ev.record)
+	}
 }
 
 // Follows store changes, refreshing a pool when an endpoint's health flips and the served names when a catalog changes

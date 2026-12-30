@@ -91,6 +91,8 @@ type Manager struct {
 	st      state
 	deps    SchedulerDeps
 	pending map[eventKey]*pendingEvent
+	// Events staged during a mutation and published only after publishViewLocked updates view
+	queued  []queuedEvent
 	started bool
 	closed  bool
 	cancel  context.CancelFunc

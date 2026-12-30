@@ -318,6 +318,7 @@ func (m *Manager) publishViewLocked() {
 		v.holders[id] = h
 	}
 	m.view.Store(v)
+	m.flushQueuedLocked()
 }
 
 // The owners a publisher's endpoints serve for, the publisher and the slot its membership occupies
