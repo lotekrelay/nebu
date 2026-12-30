@@ -401,6 +401,42 @@ func (m *Manager) dropRoute(ctx context.Context, in *instance) {
 	m.Registrar.Unpublish(ctx, ownerOf(rec.GetId()))
 }
 
+type routeLister interface {
+	Routes() []*v1.Route
+}
+
+// Removes persisted instance-owned routes whose owner no longer exists or is terminal after Recover.
+func (m *Manager) sweepOrphanRoutes(ctx context.Context) {
+	lister, ok := m.Registrar.(routeLister)
+	if !ok {
+		return
+	}
+	m.mu.Lock()
+	active := make(map[string]bool, len(m.list))
+	for _, in := range m.list {
+		rec := in.snapshot()
+		if !Terminal(rec.GetState()) {
+			active[rec.GetId()] = true
+		}
+	}
+	m.mu.Unlock()
+	swept := map[string]bool{}
+	for _, r := range lister.Routes() {
+		if r.GetOwnerKind() != string(pools.OwnerInstance) {
+			continue
+		}
+		id := r.GetOwnerId()
+		if id == "" || active[id] || swept[id] {
+			continue
+		}
+		swept[id] = true
+		m.Log.Warn("dropping orphaned instance route", "route", r.GetName(), "instance", id)
+		owner := ownerOf(id)
+		m.Registrar.DropRoutes(ctx, owner)
+		m.Registrar.Unpublish(ctx, owner)
+	}
+}
+
 // Adds the KV event and replay addresses of a rank to its labels when its runtime publishes them
 func kvEventLabels(rt runtimes.Runtime, params map[string]string, http datalayer.Address, rank int, labels map[string]string) map[string]string {
 	pub, ok := rt.(runtimes.KVEventPublisher)

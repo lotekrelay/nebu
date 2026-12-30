@@ -358,13 +358,15 @@ func (m *Manager) create(ctx context.Context, p *prepared) (*v1.Instance, *v1.Ta
 		return nil, nil, fmt.Errorf("%w: instance %q is already running", runtimes.ErrParam, p.name)
 	}
 	m.list = append(m.list, in)
-	m.pruneLocked()
+	pruned := m.pruneLocked()
 	m.mu.Unlock()
+	m.dropForgotten(pruned)
 	if err := m.DB.PutInstance(context.Background(), in.snapshot()); err != nil {
 		m.Log.Warn("instance record write failed", "id", rec.GetId(), "err", err)
 	}
 	m.Events.Publish(v1.EventKind_EVENT_KIND_INSTANCE, v1.EventAction_EVENT_ACTION_CREATED, rec.GetId(), Sanitize(in.snapshot()))
 	if err := m.register(ctx, in, stringParams(p.params)); err != nil {
+		m.dropRoute(ctx, in)
 		in.update(func(r *v1.Instance) {
 			r.State, r.Error, r.StoppedAt, r.DesiredRunning = v1.InstanceState_INSTANCE_STATE_FAILED, err.Error(), timestamppb.Now(), false
 			r.Conditions = SetCondition(r.Conditions, CondReady, false, ReasonLaunchFailed, err.Error(), r.GetGeneration())
@@ -931,21 +933,42 @@ func (m *Manager) forget(id string) {
 
 func (m *Manager) logPath(id string) string { return filepath.Join(m.Dir, id+".log") }
 
-func (m *Manager) pruneLocked() {
+// Whether a finished record is dead history and may be pruned once historyMax is exceeded.
+// Records waiting to relaunch after daemon shutdown are kept so Recover can revive them in place.
+func prunable(rec *v1.Instance) bool {
+	return Terminal(rec.GetState()) && !relaunches(rec)
+}
+
+func (m *Manager) pruneLocked() []string {
 	finished := 0
 	for _, in := range m.list {
-		if Terminal(in.snapshot().GetState()) {
+		if prunable(in.snapshot()) {
 			finished++
 		}
 	}
+	var pruned []string
 	for i := 0; i < len(m.list) && finished > historyMax; i++ {
 		rec := m.list[i].snapshot()
-		if Terminal(rec.GetState()) {
+		if prunable(rec) {
 			m.list = append(m.list[:i], m.list[i+1:]...)
 			m.forget(rec.GetId())
+			pruned = append(pruned, rec.GetId())
 			finished--
 			i--
 		}
+	}
+	return pruned
+}
+
+// Drops any routes and pool claims left behind by pruned instance records, outside m.mu.
+func (m *Manager) dropForgotten(ids []string) {
+	if m.Registrar == nil {
+		return
+	}
+	for _, id := range ids {
+		owner := ownerOf(id)
+		m.Registrar.DropRoutes(context.Background(), owner)
+		m.Registrar.Unpublish(context.Background(), owner)
 	}
 }
 

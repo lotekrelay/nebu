@@ -577,6 +577,92 @@ func TestCloseThenRecoverRelaunchesInPlace(t *testing.T) {
 	second.Stop(ctx, in.GetId())
 }
 
+// A long-lived instance stopped for daemon shutdown must not be pruned by historyMax before Recover relaunches it
+func TestCloseThenRecoverDoesNotPruneOldRelaunchingInstance(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newSeatNode(t, ctx)
+	first := n.manager(t, ctx, nil)
+	in, _, err := first.Run(ctx, soloRun(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, first, in.GetId(), v1.InstanceState_INSTANCE_STATE_READY)
+	first.Close()
+
+	// Insert more than historyMax newer stopped records so the relaunching instance is the oldest row in the DB.
+	base := time.Now().Add(time.Minute)
+	for i := range historyMax + 5 {
+		old := &v1.Instance{
+			Id:             "hist-" + strconv.Itoa(i),
+			Name:           "hist-" + strconv.Itoa(i),
+			RuntimeId:      fake.RuntimeID,
+			State:          v1.InstanceState_INSTANCE_STATE_STOPPED,
+			DesiredRunning: false,
+			CreatedAt:      timestamppb.New(base.Add(time.Duration(i) * time.Second)),
+			StoppedAt:      timestamppb.New(base.Add(time.Duration(i) * time.Second)),
+		}
+		if err := n.db.PutInstance(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	second := n.manager(t, ctx, nil)
+	if err := second.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	again := waitState(t, second, in.GetId(), v1.InstanceState_INSTANCE_STATE_READY)
+	if again.GetId() != in.GetId() {
+		t.Fatalf("relaunched as %s, want %s", again.GetId(), in.GetId())
+	}
+	if _, ok := n.registrar.Named("solo"); !ok {
+		t.Fatal("relaunched instance lost its route")
+	}
+	second.Stop(ctx, in.GetId())
+}
+
+// Orphaned instance routes left behind by deleted or permanently stopped instances are swept on Recover
+func TestRecoverSweepsOrphanedInstanceRoutes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newSeatNode(t, ctx)
+	pm, err := pools.New(ctx, pools.Options{DB: n.db, Events: events.New(), NodeID: "n1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pm.Close() })
+
+	// Persist a route owned by a deleted instance ID (reproducing an orphaned DB route).
+	ghost := ownerOf("dead-ghost-id")
+	mem := pools.Membership{Model: pools.ModelKey{SourceID: "src", Repo: "org/model", Group: "q4"}, Runtime: fake.RuntimeID, Protocol: datalayer.AppProtocolHTTP}
+	if err := pm.Publish(ctx, ghost, mem, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pm.NameRoute(ctx, ghost, "solo", pools.RouteSpec{ServedName: "solo"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pm.Route("solo"); !ok {
+		t.Fatal("expected orphaned route to exist before Recover")
+	}
+
+	m := n.manager(t, ctx, nil)
+	m.Registrar = pm
+	if err := m.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pm.Route("solo"); ok {
+		t.Fatal("Recover did not sweep orphaned instance route")
+	}
+
+	// Launching a fresh instance with the same route name must now succeed without ErrConflict.
+	in, _, err := m.Run(ctx, soloRun(nil))
+	if err != nil {
+		t.Fatalf("Run after orphan sweep: %v", err)
+	}
+	waitState(t, m, in.GetId(), v1.InstanceState_INSTANCE_STATE_READY)
+	m.Stop(ctx, in.GetId())
+}
+
 // A running process left by a previous daemon is adopted through its recorded command and keeps serving
 func TestAdoptMatchesRecordedCommand(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

@@ -999,8 +999,7 @@ func (m *Manager) Recover(ctx context.Context) error {
 		return err
 	}
 	m.mu.Lock()
-	m.list = loaded
-	m.pruneLocked()
+	m.list = slices.Clone(loaded)
 	m.mu.Unlock()
 	var relaunch []*instance
 	// The newest record of a name and slot relaunches, older ones of it lose their intent
@@ -1020,8 +1019,9 @@ func (m *Manager) Recover(ctx context.Context) error {
 				terminateAll(ctx, live, runtimes.DefaultStopGrace)
 			}
 			if !Terminal(rec.GetState()) || relaunches(rec) {
+				m.dropRoute(ctx, in)
 				in.update(func(r *v1.Instance) {
-					r.State, r.StoppedAt = v1.InstanceState_INSTANCE_STATE_FAILED, timestamppb.Now()
+					r.State, r.StoppedAt, r.DesiredRunning = v1.InstanceState_INSTANCE_STATE_FAILED, timestamppb.Now(), false
 					r.Error = fmt.Sprintf("runtime %s is no longer registered", rec.GetRuntimeId())
 				})
 			}
@@ -1030,6 +1030,7 @@ func (m *Manager) Recover(ctx context.Context) error {
 		case alive:
 			m.Log.Info("finishing the stop a previous daemon began", "name", rec.GetName(), "pids", live)
 			terminateAll(ctx, live, in.grace())
+			m.dropRoute(ctx, in)
 			in.update(func(r *v1.Instance) {
 				r.State, r.Error, r.StoppedAt = v1.InstanceState_INSTANCE_STATE_STOPPED, db.RestartNote, timestamppb.Now()
 			})
@@ -1042,9 +1043,11 @@ func (m *Manager) Recover(ctx context.Context) error {
 			key := rec.GetName() + "\x00" + rec.GetSlotId()
 			if older := newest[key]; older != nil {
 				older.update(func(r *v1.Instance) { r.DesiredRunning = false })
+				m.dropRoute(ctx, older)
 			}
 			newest[key] = in
 		case !Terminal(rec.GetState()):
+			m.dropRoute(ctx, in)
 			in.update(func(r *v1.Instance) {
 				r.State, r.Error, r.StoppedAt = v1.InstanceState_INSTANCE_STATE_STOPPED, db.RestartNote, timestamppb.Now()
 			})
@@ -1063,14 +1066,25 @@ func (m *Manager) Recover(ctx context.Context) error {
 		rec := in.snapshot()
 		if m.conflict(rec.GetName(), rec.GetSlotId(), rec.GetId()) {
 			m.Log.Warn("not relaunched, another live instance took the name", "name", rec.GetName())
+			in.update(func(r *v1.Instance) { r.DesiredRunning = false })
+			m.dropRoute(ctx, in)
 			continue
 		}
 		in.revive()
-		if err := m.register(ctx, in, nil); err != nil {
-			m.Log.Warn("relaunch route not named", "name", rec.GetName(), "err", err)
-		}
 		wanted = append(wanted, in)
 	}
+	// Sweep orphaned instance routes after revivals are marked active and before claiming routes,
+	// so dead or pruned owners never block a fresh or relaunching instance.
+	m.sweepOrphanRoutes(ctx)
+	for _, in := range wanted {
+		if err := m.register(ctx, in, nil); err != nil {
+			m.Log.Warn("relaunch route not named", "name", in.snapshot().GetName(), "err", err)
+		}
+	}
+	m.mu.Lock()
+	pruned := m.pruneLocked()
+	m.mu.Unlock()
+	m.dropForgotten(pruned)
 	if len(wanted) > 0 {
 		go m.relaunchAll(ctx, wanted)
 	}
@@ -1136,6 +1150,8 @@ func (m *Manager) adopt(ctx context.Context, in *instance) {
 		if relaunches(in.snapshot()) {
 			in.revive()
 			go m.relaunchAll(ctx, []*instance{in})
+		} else {
+			m.dropRoute(ctx, in)
 		}
 		return
 	}
